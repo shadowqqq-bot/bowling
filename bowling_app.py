@@ -2,6 +2,7 @@ import os
 import re
 import tempfile
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import streamlit as st
@@ -54,35 +55,61 @@ if "_flash" in st.session_state:
 
 
 # ───────────────────────── GitHub 입출력 ─────────────────────────
+ALL_CSV_FILES = [DATA_FILE, LESSON_FILE, THEORY_FILE, BALL_FILE, SPEED_FILE]
+
+
+def _open_repo(token, repo_name):
+    """저장소 객체를 만든다. lazy=True 면 '저장소 확인' 용 API 호출을 하지 않는다."""
+    g = Github(token)
+    try:
+        return g.get_repo(repo_name, lazy=True)
+    except TypeError:  # 구버전 PyGithub
+        return g.get_repo(repo_name)
+
+
 @st.cache_resource
 def get_github_repo():
-    g = Github(st.secrets["GITHUB_TOKEN"])
-    return g.get_repo(st.secrets["REPO_NAME"])
+    return _open_repo(st.secrets["GITHUB_TOKEN"], st.secrets["REPO_NAME"])
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def _fetch_csv(filename):
-    """파일 내용과 sha 반환. 파일이 없으면 (None, None). 그 외 오류는 예외 발생(캐시되지 않음)."""
-    repo = get_github_repo()
+def _fetch_one(token, repo_name, filename):
+    """(파일명, (내용, sha)). 파일이 없으면 (None, None). 스레드마다 별도 Github 객체를 쓴다."""
+    repo = _open_repo(token, repo_name)
     try:
         fc = repo.get_contents(filename)
     except GithubException as e:
         if e.status == 404:
-            return None, None
+            return filename, (None, None)
         raise
-    return fc.decoded_content.decode("utf-8"), fc.sha
+    return filename, (fc.decoded_content.decode("utf-8"), fc.sha)
+
+
+@st.cache_data(ttl=3600, show_spinner="GitHub에서 데이터를 불러오는 중...")
+def _fetch_all(_token, _repo_name):
+    """CSV 5개를 동시에 읽는다 (차례대로 읽을 때보다 훨씬 빠름). 오류는 캐시되지 않는다."""
+    with ThreadPoolExecutor(max_workers=len(ALL_CSV_FILES)) as ex:
+        return dict(ex.map(lambda f: _fetch_one(_token, _repo_name, f), ALL_CSV_FILES))
+
+
+def _load_all():
+    try:
+        return _fetch_all(st.secrets["GITHUB_TOKEN"], st.secrets["REPO_NAME"])
+    except GithubException as e:
+        msg = f"GitHub에서 데이터를 불러오지 못했습니다 (오류 {e.status})."
+    except Exception as e:
+        msg = f"GitHub 연결 설정(secrets)이나 네트워크를 확인해 주세요: {e}"
+    st.error(msg)
+    if st.button("🔄 다시 시도", key="retry_load"):
+        st.cache_data.clear()
+        st.rerun()
+    st.stop()
+
+
+ALL_DATA = _load_all()
 
 
 def load_csv(filename, default_columns):
-    try:
-        text, sha = _fetch_csv(filename)
-    except GithubException as e:
-        st.error(f"GitHub에서 {filename} 을(를) 불러오지 못했습니다 (오류 {e.status}). 잠시 후 사이드바의 '새로고침'을 눌러 주세요.")
-        st.stop()
-    except Exception as e:
-        st.error(f"GitHub 연결 설정(secrets)이나 네트워크를 확인해 주세요: {e}")
-        st.stop()
-
+    text, sha = ALL_DATA.get(filename, (None, None))
     if not text or not text.strip():
         return pd.DataFrame(columns=default_columns), sha
 
