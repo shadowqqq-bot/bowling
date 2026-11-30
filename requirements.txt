@@ -3,3 +3,4 @@ pandas
 plotly
 PyGithub
 opencv-python-headless
+google-genai
