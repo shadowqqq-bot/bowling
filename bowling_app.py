@@ -239,6 +239,190 @@ for c in ['Ball', 'Method', 'Memo']:
 speed_df = speed_df.dropna(subset=['Date']).sort_values('Date', kind='stable').reset_index(drop=True)
 speed_df = speed_df[SPEED_COLS]
 
+
+# ───────────────────────── 점수표 사진 인식 (Gemini) ─────────────────────────
+MY_NAMES = ["김형용", "형용"]          # 점수표에서 내 줄로 인식할 이름
+GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"]  # 앞에서부터 시도
+GEMINI_PROMPT = """This is a photo of a bowling scoring monitor or a printed bowling score sheet.
+Read every player row and return JSON.
+For each player:
+- name: the player name exactly as shown at the left of the row (usually Korean).
+- frames: exactly 10 strings with the ball marks shown in frames 1-10 (the upper line of each frame box).
+  Use "X" for a strike, "/" for a spare, "-" for a miss (0 pins), "G" for a gutter, "F" for a foul, digits for pin counts.
+  Frames 1-9 have 1 or 2 marks (e.g. "X", "9/", "9-", "72"); frame 10 has up to 3 marks (e.g. "9/X", "XXX", "72", "9/G").
+  Use "" for a frame that has not been bowled yet.
+- score: the cumulative game score shown under frame 10 of that player's row (0-300).
+  Do NOT use the H/T or total column (can be far above 300), the small game-count number under the name,
+  or any row without a player name (team total rows) - skip those rows entirely.
+If unsure about a character, give your best reading."""
+
+
+def _frame_rolls(frames):
+    """프레임 기호 → 프레임별 핀 수 목록. 해석 불가하면 None."""
+    if not isinstance(frames, list) or len(frames) != 10:
+        return None
+    out = []
+    for i, f in enumerate(frames):
+        marks = [c for c in str(f).upper().replace(" ", "") if c in "X/-GF0123456789"]
+        rolls = []
+        for c in marks:
+            if c == "X":
+                rolls.append(10)
+            elif c == "/":
+                if not rolls or rolls[-1] == 10:
+                    return None
+                rolls.append(10 - rolls[-1])
+            elif c in "-GF":
+                rolls.append(0)
+            else:
+                rolls.append(int(c))
+        if i < 9:
+            ok = rolls == [10] or (len(rolls) == 2 and sum(rolls) <= 10)
+        else:
+            ok = 2 <= len(rolls) <= 3 and (len(rolls) == 2) == (rolls[0] + (rolls[1] if len(rolls) > 1 else 0) < 10 and rolls[0] != 10)
+        if not ok:
+            return None
+        out.append(rolls)
+    return out
+
+
+def bowling_score(frames):
+    """프레임 기호로 점수 계산 (검증용). 해석 불가하면 None."""
+    fr = _frame_rolls(frames)
+    if fr is None:
+        return None
+    flat = [r for f in fr for r in f]
+    total, idx = 0, 0
+    for i in range(10):
+        if i == 9:
+            total += sum(fr[9])
+        elif fr[i] == [10]:
+            total += 10 + sum(flat[idx + 1: idx + 3])
+        elif sum(fr[i]) == 10:
+            total += 10 + flat[idx + 2]
+        else:
+            total += sum(fr[i])
+        idx += len(fr[i])
+    return total
+
+
+def is_all_cover(frames):
+    """모든 프레임이 스트라이크 또는 스페어면 True (10프레임은 첫 두 구 기준). 해석 불가하면 None."""
+    fr = _frame_rolls(frames)
+    if fr is None:
+        return None
+    return all(f[0] == 10 or (len(f) > 1 and f[0] + f[1] == 10) for f in fr)
+
+
+def is_my_name(name):
+    n = re.sub(r"\s+", "", str(name))
+    return any(m in n for m in MY_NAMES)
+
+
+def photo_date(img_bytes):
+    """사진의 촬영 날짜(EXIF). 없으면 None."""
+    try:
+        from PIL import Image
+        from io import BytesIO
+        exif = Image.open(BytesIO(img_bytes)).getexif()
+        raw = exif.get_ifd(0x8769).get(36867) or exif.get(306)  # DateTimeOriginal / DateTime
+        return datetime.strptime(str(raw)[:19], "%Y:%m:%d %H:%M:%S") if raw else None
+    except Exception:
+        return None
+
+
+@st.cache_data(show_spinner=False, max_entries=60)
+def gemini_read_sheet(img_bytes, mime, api_key, models):
+    """Gemini로 점수표 사진을 읽어 [{name, frames, score}, ...] 반환. 같은 사진은 다시 호출하지 않음."""
+    import json
+    from typing import Optional
+    from pydantic import BaseModel
+    from google import genai
+    from google.genai import types
+
+    class Player(BaseModel):
+        name: str
+        frames: list[str]
+        score: Optional[int] = None
+
+    class Sheet(BaseModel):
+        players: list[Player]
+
+    client = genai.Client(api_key=api_key)
+    cfg = types.GenerateContentConfig(temperature=0, response_mime_type="application/json", response_schema=Sheet)
+    last_err = None
+    for model in models:
+        try:
+            resp = client.models.generate_content(
+                model=model, config=cfg,
+                contents=[types.Part.from_bytes(data=img_bytes, mime_type=mime), GEMINI_PROMPT])
+            return json.loads(resp.text).get("players", [])
+        except Exception as e:
+            msg = str(e).lower()
+            if "not found" in msg or "404" in msg or "not supported" in msg or "limit: 0" in msg:
+                last_err = e   # 이 모델이 없거나 무료 사용량이 0이면 다음 모델로
+                continue
+            raise
+    raise last_err or RuntimeError("사용 가능한 Gemini 모델이 없습니다.")
+
+
+def read_score_photos(files):
+    """업로드된 사진들을 읽어 확인용 표(DataFrame)와 안내 메시지를 만든다."""
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    models = tuple(dict.fromkeys([m for m in [st.secrets.get("GEMINI_MODEL", "")] if m] + GEMINI_MODELS))
+    rows, notes = [], []
+    existing = set(zip(base_df['Date'].dt.date, base_df['Score'])) if not base_df.empty else set()
+    seen = set()
+    for f in files:
+        data = f.getvalue()
+        mime = f.type if f.type in ("image/png", "image/webp", "image/heic", "image/heif") else "image/jpeg"
+        try:
+            players = gemini_read_sheet(data, mime, api_key, models)
+        except Exception as e:
+            notes.append(f"❌ {f.name}: 인식 실패 — {str(e)[:150]}")
+            continue
+        when = photo_date(data)
+        day = (when or datetime.today()).date()
+        mine = [p for p in players if is_my_name(p.get("name", ""))]
+        if not mine:
+            names = ", ".join(p.get("name", "?") for p in players) or "없음"
+            notes.append(f"⚠️ {f.name}: '{' / '.join(MY_NAMES)}' 줄을 찾지 못했어요 (읽힌 이름: {names}). 아래 표에서 직접 골라 주세요.")
+        for p in (mine or players):
+            frames = [str(x) for x in (p.get("frames") or [])]
+            shown, calc = p.get("score"), bowling_score(frames)
+            score = shown if isinstance(shown, int) and 0 <= shown <= 300 else calc
+            ac = is_all_cover(frames)
+            check = []
+            if score is None:
+                check.append("점수 못 읽음")
+            elif calc is not None and calc != score:
+                check.append(f"⚠ 프레임 계산 {calc}점과 다름")
+            elif calc is None:
+                check.append("⚠ 프레임 기호 확인 필요")
+            else:
+                check.append("✔ 프레임 계산 일치")
+            key = (day, tuple(frames), score)
+            dup_batch = key in seen
+            seen.add(key)
+            dup_saved = (day, score) in existing
+            if dup_batch:
+                check.append("같은 게임 사진 중복")
+            if dup_saved:
+                check.append("같은 날 같은 점수 이미 있음")
+            rows.append({
+                "저장": bool(mine) and score is not None and not dup_batch and not dup_saved,
+                "날짜": day, "점수": score,
+                "올커버": {True: "O", False: "X"}.get(ac),
+                "이름": p.get("name", ""),
+                "프레임": " ".join(f or "·" for f in frames),
+                "확인": " / ".join(check),
+                "_t": when or datetime.max,
+            })
+    df_out = pd.DataFrame(rows, columns=["저장", "날짜", "점수", "올커버", "이름", "프레임", "확인", "_t"])
+    df_out = df_out.sort_values("_t", kind="stable").drop(columns="_t").reset_index(drop=True)
+    return df_out, notes
+
+
 # ───────────────────────── 사이드바 ─────────────────────────
 with st.sidebar:
     if st.button("🔄 GitHub 새로고침"):
@@ -248,6 +432,66 @@ with st.sidebar:
     target_avg = st.number_input("🎯 목표 에버리지 (0이면 숨김)", min_value=0, max_value=300, value=0, step=5)
 
     st.header("📝 새 게임 기록 추가")
+    with st.expander("📸 점수표 사진으로 입력 (자동 인식)", expanded=bool(st.session_state.get("ocr_df") is not None)):
+        if not st.secrets.get("GEMINI_API_KEY", ""):
+            st.info("Streamlit Secrets에 `GEMINI_API_KEY` 를 넣으면 사용할 수 있어요. (Google AI Studio에서 무료 발급)")
+        else:
+            up_key = f"ocr_up_{st.session_state.get('ocr_up_n', 0)}"
+            photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+                                      accept_multiple_files=True, key=up_key)
+            st.caption(f"'{' / '.join(MY_NAMES)}' 이름 줄만 읽어요. 날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
+            if st.button("🔍 점수 읽기", disabled=not photos):
+                with st.spinner(f"Gemini가 사진 {len(photos)}장을 읽는 중..."):
+                    st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(photos)
+                st.session_state["ocr_ver"] = st.session_state.get("ocr_ver", 0) + 1
+
+            ocr_df = st.session_state.get("ocr_df")
+            if ocr_df is not None:
+                for n in st.session_state.get("ocr_notes", []):
+                    st.warning(n)
+                if ocr_df.empty:
+                    st.error("읽어 온 게임이 없어요. 점수판이 잘 보이게 다시 찍어 주세요.")
+                else:
+                    st.caption("숫자가 틀렸으면 표에서 바로 고친 뒤 저장하세요. ✔ 표시는 프레임 기호로 계산한 점수와 화면 점수가 같다는 뜻이에요.")
+                    ocr_edit = st.data_editor(
+                        ocr_df, hide_index=True, key=f"ocr_editor_{st.session_state.get('ocr_ver', 0)}",
+                        disabled=["이름", "프레임", "확인"],
+                        column_config={
+                            "저장": st.column_config.CheckboxColumn("저장", width="small"),
+                            "날짜": st.column_config.DateColumn("날짜", format="YYYY-MM-DD", required=True),
+                            "점수": st.column_config.NumberColumn("점수", min_value=0, max_value=300, step=1),
+                            "올커버": st.column_config.SelectboxColumn("올커버", options=["O", "X"]),
+                        })
+                    o_alley = st.text_input("볼링장", value=DEFAULT_ALLEY, key="ocr_alley")
+                    o_ball = st.selectbox("사용한 볼", [NO_BALL] + ball_names, key="ocr_ball")
+                    c_save, c_cancel = st.columns(2)
+                    if c_save.button("💾 선택한 게임 저장", type="primary"):
+                        pick = ocr_edit[ocr_edit["저장"] & ocr_edit["점수"].notna()]
+                        if pick.empty:
+                            st.error("저장할 게임을 체크해 주세요.")
+                        else:
+                            new_rows = pd.DataFrame({
+                                'Date': pd.to_datetime(pick["날짜"]).values,
+                                'Alley': o_alley.strip() or DEFAULT_ALLEY,
+                                'Score': pick["점수"].astype(int).values,
+                                'Ball': "" if o_ball == NO_BALL else o_ball,
+                                'AllCover': pick["올커버"].map({"O": 1, "X": 0}).values,
+                            })
+                            merged = new_rows if base_df.empty else pd.concat([base_df, new_rows], ignore_index=True)
+                            merged = merged.sort_values(by='Date', kind='stable').reset_index(drop=True)
+                            if save_csv_to_github(merged, DATA_FILE, file_sha, "점수표 사진으로 볼링 점수 추가"):
+                                for k in ("ocr_df", "ocr_notes"):
+                                    st.session_state.pop(k, None)
+                                st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
+                                flash(f"사진에서 {len(new_rows)}게임 저장 완료!")
+                                st.rerun()
+                    if c_cancel.button("취소"):
+                        for k in ("ocr_df", "ocr_notes"):
+                            st.session_state.pop(k, None)
+                        st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
+                        st.rerun()
+
+    st.caption("✍️ 직접 입력")
     with st.form("record_form", clear_on_submit=True):
         input_date = st.date_input("날짜", datetime.today())
         input_alley = st.text_input("볼링장 이름", value=DEFAULT_ALLEY)
