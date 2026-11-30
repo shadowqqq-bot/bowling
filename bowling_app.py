@@ -686,6 +686,7 @@ def frame_table(frame_df):
             strike = first == 10
             spare = (not strike) and second is not None and first + second == 10
             recs.append({"game": gid, "date": date, "frame": i + 1, "first": first, "second": second,
+                         "x_cnt": toks[i].upper().count("X"),   # 10프레임은 보너스 투구의 X까지 셈
                          "strike": strike, "spare": spare, "open": not strike and not spare})
     return pd.DataFrame(recs)
 
@@ -714,15 +715,16 @@ with tab_an:
         metric_grid([
             ("분석한 게임", f"{n} 게임", None, f"프레임 기록 {n_all}게임 중" if n != n_all else None),
             ("1구 평균 핀 수", f"{ft['first'].mean():.2f} 개", None, None),
-            ("스트라이크율", pct(ft['strike'].mean()), None, f"게임당 {ft['strike'].sum() / n:.1f}개"),
+            ("스트라이크율", pct(ft['x_cnt'].sum() / (12 * n)), None, f"게임당 {ft['x_cnt'].sum() / n:.1f}개 / 12구"),
             ("스페어 처리율", pct(opp['spare'].mean()) if len(opp) else "-", None, f"게임당 {ft['spare'].sum() / n:.1f}개"),
             ("오픈 프레임율", pct(ft['open'].mean()), None, f"게임당 {ft['open'].sum() / n:.1f}개"),
             ("더블 성공률", pct(np.mean(doubles)) if doubles else "-", None, "스트라이크 다음 프레임도 X"),
             ("1핀 스페어 처리율", pct(single['spare'].mean()) if len(single) else "-", None, f"{int(single['spare'].sum())}/{len(single)}"),
             ("2핀↑ 스페어 처리율", pct(multi['spare'].mean()) if len(multi) else "-", None, f"{int(multi['spare'].sum())}/{len(multi)}"),
         ])
-        st.caption("스트라이크율·오픈율은 프레임(1~10) 기준, 스페어 처리율은 1구에 스트라이크가 아닌 프레임 기준이에요. "
-                   "10프레임 보너스 투구는 제외했어요. '1핀'은 1구에 9개를 쓰러뜨린 경우예요.")
+        st.caption("스트라이크율 = 전체 스트라이크 수 ÷ (게임 수 × 12구). 10프레임 보너스 투구의 스트라이크도 포함해요. "
+                   "오픈율은 프레임(1~10) 기준, 스페어 처리율은 1구에 스트라이크가 아닌 프레임 기준이에요. "
+                   "'1핀'은 1구에 9개를 쓰러뜨린 경우예요.")
 
         st.divider()
         by_f = ft.groupby('frame').agg(strike=('strike', 'mean'), spare=('spare', 'mean'), open=('open', 'mean')) * 100
