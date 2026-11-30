@@ -126,6 +126,8 @@ def save_csv_to_github(df, filename, sha, commit_msg="데이터 업데이트"):
     for col in ('Date', '날짜'):
         if col in out.columns:
             out[col] = pd.to_datetime(out[col], errors='coerce').dt.strftime('%Y-%m-%d')
+    if 'AllCover' in out.columns:
+        out['AllCover'] = pd.to_numeric(out['AllCover'], errors='coerce').astype('Int64')  # 1 / 0 / 빈칸(미기록)
     csv_content = out.to_csv(index=False)
     try:
         repo = get_github_repo()
@@ -155,6 +157,12 @@ def is_valid_score(token):
     return token.isascii() and token.isdigit() and 0 <= int(token) <= 300
 
 
+def _allcover_pct(s):
+    """기록된(1/0) 게임만 대상으로 한 올커버 비율(%). 기록이 없으면 NaN."""
+    s = s.dropna()
+    return s.mean() * 100 if len(s) else np.nan
+
+
 def summarize(frame, key, sort=False):
     out = frame.groupby(key, sort=sort).agg(
         게임수=('Score', 'count'),
@@ -162,15 +170,36 @@ def summarize(frame, key, sort=False):
         최고점수=('Score', 'max'),
         최저점수=('Score', 'min'),
         표준편차=('Score', 'std'),
-        **{'200+비율(%)': ('Score', lambda s: (s >= 200).mean() * 100)}
+        **{'200+비율(%)': ('Score', lambda s: (s >= 200).mean() * 100),
+           '올커버(%)': ('AllCover', _allcover_pct)}
     ).reset_index()
-    for c in ['에버리지', '표준편차', '200+비율(%)']:
+    for c in ['에버리지', '표준편차', '200+비율(%)', '올커버(%)']:
         out[c] = out[c].round(1)
     return out
 
 
+def metric_grid(items):
+    """휴대폰에서도 2열로 보이는 지표 타일. (st.columns / st.metric 은 좁은 화면에서 세로 1열로 쌓임)
+    items: (이름, 값, 평균 대비 증감 또는 None, 보조 설명 또는 None)"""
+    css = ("<style>.mgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-width:560px;}"
+           ".mtile{border:1px solid rgba(128,128,128,.28);background:rgba(128,128,128,.10);border-radius:10px;padding:8px 12px;}"
+           ".mlabel{font-size:.78rem;opacity:.75;line-height:1.2;}"
+           ".mvalue{font-size:1.35rem;font-weight:600;line-height:1.35;}"
+           ".msub{font-size:.75rem;line-height:1.2;}</style>")
+    tiles = []
+    for label, value, delta, sub in items:
+        extra = ""
+        if delta is not None:
+            color = "#09ab3b" if delta >= 0 else "#ff4b4b"
+            extra += f"<div class='msub' style='color:{color}'>{'▲' if delta >= 0 else '▼'} {abs(delta):.1f}</div>"
+        if sub:
+            extra += f"<div class='msub' style='opacity:.65'>{sub}</div>"
+        tiles.append(f"<div class='mtile'><div class='mlabel'>{label}</div><div class='mvalue'>{value}</div>{extra}</div>")
+    st.markdown(css + "<div class='mgrid'>" + "".join(tiles) + "</div>", unsafe_allow_html=True)
+
+
 # ───────────────────────── 데이터 로드/정리 ─────────────────────────
-base_df, file_sha = load_csv(DATA_FILE, ['Date', 'Alley', 'Score', 'Ball'])
+base_df, file_sha = load_csv(DATA_FILE, ['Date', 'Alley', 'Score', 'Ball', 'AllCover'])
 if not base_df.empty:
     base_df['Date'] = pd.to_datetime(base_df['Date'], errors='coerce')
     base_df['Score'] = pd.to_numeric(base_df['Score'], errors='coerce')
@@ -178,8 +207,9 @@ if not base_df.empty:
     base_df['Score'] = base_df['Score'].astype(int)
     base_df['Alley'] = base_df['Alley'].fillna('').astype(str)
     base_df['Ball'] = base_df['Ball'].fillna('').astype(str)
+    base_df['AllCover'] = pd.to_numeric(base_df['AllCover'], errors='coerce')  # 1=올커버, 0=아님, 빈칸=미기록
     base_df = base_df.sort_values(by='Date', kind='stable').reset_index(drop=True)
-base_df = base_df[['Date', 'Alley', 'Score', 'Ball']]
+base_df = base_df[['Date', 'Alley', 'Score', 'Ball', 'AllCover']]
 
 lesson_df, lesson_sha = load_csv(LESSON_FILE, ['날짜', '주제', '내용'])
 lesson_df['날짜'] = pd.to_datetime(lesson_df['날짜'], errors='coerce')
@@ -223,6 +253,10 @@ with st.sidebar:
         input_alley = st.text_input("볼링장 이름", value=DEFAULT_ALLEY)
         input_ball = st.selectbox("사용한 볼", [NO_BALL] + ball_names)
         input_scores = st.text_input("점수 (쉼표/공백으로 구분)", placeholder="예: 180, 205, 190")
+        input_allcover = st.multiselect(
+            "🎯 올커버였던 게임 (입력한 점수의 순서대로 번호 선택)", options=list(range(1, 13)),
+            format_func=lambda i: f"{i}게임", placeholder="없으면 비워 두세요",
+            help="올커버 = 오픈 프레임 없이 모든 프레임을 스트라이크 또는 스페어로 처리한 게임")
         submitted = st.form_submit_button("기록 저장")
 
         if submitted:
@@ -231,6 +265,10 @@ with st.sidebar:
             rejected = [t for t in tokens if not is_valid_score(t)]
             if not scores:
                 st.error("0~300 사이의 올바른 점수를 입력해 주세요." + (f" (제외된 값: {', '.join(rejected)})" if rejected else ""))
+            elif input_allcover and max(input_allcover) > len(scores):
+                st.error(f"올커버 게임 번호({max(input_allcover)}게임)가 입력한 점수 개수({len(scores)}게임)보다 큽니다.")
+            elif input_allcover and rejected:
+                st.error(f"올바르지 않은 점수({', '.join(rejected)})가 섞여 있어 올커버 번호가 어긋날 수 있어요. 점수를 먼저 고쳐 주세요.")
             else:
                 alley_name = input_alley.strip() or DEFAULT_ALLEY
                 new_rows = pd.DataFrame({
@@ -238,6 +276,7 @@ with st.sidebar:
                     'Alley': [alley_name] * len(scores),
                     'Score': scores,
                     'Ball': [("" if input_ball == NO_BALL else input_ball)] * len(scores),
+                    'AllCover': [1 if (i + 1) in input_allcover else 0 for i in range(len(scores))],
                 })
                 merged = new_rows if base_df.empty else pd.concat([base_df, new_rows], ignore_index=True)
                 merged = merged.sort_values(by='Date', kind='stable').reset_index(drop=True)
@@ -251,24 +290,24 @@ with st.sidebar:
 # ───────────────────────── 집계 ─────────────────────────
 if not base_df.empty:
     df = base_df.copy()
-    df['Game_Number'] = df.index + 1
-    df['Cumulative_Avg'] = df['Score'].expanding().mean().round(1)
 
     overall = df['Score'].mean()
-    r1 = st.columns(4)
-    r1[0].metric("총 게임 수", f"{len(df)} 게임")
-    r1[1].metric("전체 에버리지", f"{overall:.1f} 점")
-    r1[2].metric("최고 점수 (High)", f"{df['Score'].max()} 점")
-    r1[3].metric("최저 점수 (Low)", f"{df['Score'].min()} 점")
-
     recent10 = df['Score'].tail(10).mean()
     recent30 = df['Score'].tail(30).mean()
     std = df['Score'].std()
-    r2 = st.columns(4)
-    r2[0].metric("최근 10게임 평균", f"{recent10:.1f} 점", delta=f"{recent10 - overall:+.1f}")
-    r2[1].metric("최근 30게임 평균", f"{recent30:.1f} 점", delta=f"{recent30 - overall:+.1f}")
-    r2[2].metric("200점 이상 비율", f"{(df['Score'] >= 200).mean() * 100:.1f} %")
-    r2[3].metric("표준편차 (기복)", f"{std:.1f}" if pd.notna(std) else "-")
+    ac = df['AllCover'].dropna()
+    metric_grid([
+        ("총 게임 수", f"{len(df)} 게임", None, None),
+        ("전체 에버리지", f"{overall:.1f} 점", None, None),
+        ("최고 점수", f"{df['Score'].max()} 점", None, None),
+        ("최저 점수", f"{df['Score'].min()} 점", None, None),
+        ("최근 10게임 평균", f"{recent10:.1f} 점", recent10 - overall, None),
+        ("최근 30게임 평균", f"{recent30:.1f} 점", recent30 - overall, None),
+        ("200점 이상 비율", f"{(df['Score'] >= 200).mean() * 100:.1f} %", None, None),
+        ("표준편차 (기복)", f"{std:.1f}" if pd.notna(std) else "-", None, None),
+        ("올커버 비율", f"{ac.mean() * 100:.1f} %" if len(ac) else "-", None,
+         f"{int(ac.sum())}/{len(ac)}게임 기록 기준" if len(ac) else "기록 없음"),
+    ])
 
     st.divider()
     period_option = st.radio("집계 기준:", ["날짜별", "주별", "월별", "연도별"], horizontal=True)
@@ -328,41 +367,6 @@ with tab1:
 
         st.divider()
 
-        col_a, col_b, col_c = st.columns([1, 1, 2])
-        with col_a:
-            score_color = st.color_picker("🎨 '점수' 선 색상", "#83C9FF")
-        with col_b:
-            avg_color = st.color_picker("🎨 '에버리지 변화' 선 색상", "#FF4B4B")
-        with col_c:
-            ma_window = st.slider("📐 이동평균 게임 수", min_value=3, max_value=50, value=10)
-
-        ma_label = f"이동평균({ma_window}게임)"
-        df_cum_plot = df.copy()
-        df_cum_plot[ma_label] = df_cum_plot['Score'].rolling(ma_window, min_periods=1).mean().round(1)
-        df_cum_plot = df_cum_plot.rename(columns={'Score': '점수', 'Cumulative_Avg': '에버리지 변화'})
-
-        fig_cum = px.line(
-            df_cum_plot,
-            x='Game_Number',
-            y=['점수', '에버리지 변화', ma_label],
-            title="전 게임 점수 · 누적 에버리지 · 이동평균",
-            markers=True,
-            labels={'Game_Number': '누적 게임 순서', 'value': '점수', 'variable': '구분'},
-            color_discrete_map={'점수': score_color, '에버리지 변화': avg_color, ma_label: '#FFA500'}
-        )
-        if target_avg > 0:
-            fig_cum.add_hline(y=target_avg, line_dash="dash", line_color="green",
-                              annotation_text=f"목표 {target_avg}", annotation_position="top left")
-        fig_cum.update_layout(
-            legend_title_text="",
-            margin=dict(l=20, r=10, t=50, b=20),
-            yaxis=dict(title="점수", range=[0, 310]),
-            hovermode="x unified"
-        )
-        stretch(st.plotly_chart, fig_cum)
-
-        st.divider()
-
         fig_h = px.histogram(df, x='Score', title="점수 분포", labels={'Score': '점수'})
         fig_h.update_traces(xbins=dict(start=0, end=310, size=10))
         fig_h.add_vline(x=overall, line_dash="dash", annotation_text=f"평균 {overall:.1f}")
@@ -379,10 +383,11 @@ with tab2:
 
         st.divider()
         st.subheader("✏️ 전체 기록 수정 및 삭제")
-        st.caption("💡 표의 날짜, 볼링장, 점수, 사용 볼을 클릭해 수정하거나, 맨 왼쪽 체크박스를 선택해 행을 삭제한 뒤 아래 **'변경사항 저장하기'** 버튼을 눌러주세요.")
+        st.caption("💡 표의 날짜, 볼링장, 점수, 사용 볼, 올커버(O/X)를 클릭해 수정하거나, 맨 왼쪽 체크박스를 선택해 행을 삭제한 뒤 아래 **'변경사항 저장하기'** 버튼을 눌러주세요.")
 
         edit_df = base_df.sort_values(by='Date', ascending=False, kind='stable').reset_index(drop=True)
         edit_df['Date'] = edit_df['Date'].dt.date
+        edit_df['AllCover'] = edit_df['AllCover'].map({1.0: "O", 0.0: "X"})  # 빈칸 = 미기록
 
         used_balls = set(edit_df['Ball']) - {''}
         ball_options = [""] + sorted(set(ball_names) | used_balls)
@@ -392,6 +397,8 @@ with tab2:
             "Alley": st.column_config.TextColumn("볼링장", default=DEFAULT_ALLEY, required=True),
             "Score": st.column_config.NumberColumn("점수", min_value=0, max_value=300, step=1, required=True),
             "Ball": st.column_config.SelectboxColumn("사용 볼", options=ball_options, required=False),
+            "AllCover": st.column_config.SelectboxColumn("올커버", options=["O", "X"], required=False,
+                                                         help="O = 올커버, X = 아님, 빈칸 = 기록 안 함"),
         }
         edited_df = stretch(st.data_editor, edit_df, num_rows="dynamic", column_config=col_cfg, key="editor")
 
@@ -400,6 +407,7 @@ with tab2:
             cleaned['Date'] = pd.to_datetime(cleaned['Date'])
             cleaned['Score'] = cleaned['Score'].astype(int)
             cleaned['Ball'] = cleaned['Ball'].fillna('').astype(str)
+            cleaned['AllCover'] = cleaned['AllCover'].map({"O": 1, "X": 0})
             cleaned = cleaned.sort_values(by='Date', kind='stable').reset_index(drop=True)
             if save_csv_to_github(cleaned, DATA_FILE, file_sha, "볼링 기록 수정/삭제 반영"):
                 flash("수정된 기록이 저장되었습니다!")
