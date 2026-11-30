@@ -215,6 +215,12 @@ for c in BALL_COLS:
         ball_df[c] = ball_df[c].fillna('').astype(str)
 ball_names = list(dict.fromkeys(n for n in ball_df['품명'] if n.strip()))
 
+# 마지막으로 기록한 게임의 볼링장·볼을 입력 기본값으로 사용
+LAST_ALLEY = (base_df['Alley'].iloc[-1].strip() if not base_df.empty else "") or DEFAULT_ALLEY
+_last_ball = base_df['Ball'].iloc[-1].strip() if not base_df.empty else ""
+BALL_CHOICES = [NO_BALL] + ball_names
+LAST_BALL_IDX = BALL_CHOICES.index(_last_ball) if _last_ball in BALL_CHOICES else 0
+
 
 # ───────────────────────── 점수표 사진 인식 (Gemini) ─────────────────────────
 MY_NAMES = ["김형용", "형용"]          # 점수표에서 내 줄로 인식할 이름
@@ -442,8 +448,8 @@ with st.sidebar:
                             "점수": st.column_config.NumberColumn("점수", min_value=0, max_value=300, step=1),
                             "올커버": st.column_config.SelectboxColumn("올커버", options=["O", "X"]),
                         })
-                    o_alley = st.text_input("볼링장", value=DEFAULT_ALLEY, key="ocr_alley")
-                    o_ball = st.selectbox("사용한 볼", [NO_BALL] + ball_names, key="ocr_ball")
+                    o_alley = st.text_input("볼링장", value=LAST_ALLEY, key="ocr_alley")
+                    o_ball = st.selectbox("사용한 볼", BALL_CHOICES, index=LAST_BALL_IDX, key="ocr_ball")
                     c_save, c_cancel = st.columns(2)
                     if c_save.button("💾 선택한 게임 저장", type="primary"):
                         pick = ocr_edit[ocr_edit["저장"] & ocr_edit["점수"].notna()]
@@ -475,8 +481,8 @@ with st.sidebar:
     st.caption("✍️ 직접 입력")
     with st.form("record_form", clear_on_submit=True):
         input_date = st.date_input("날짜", datetime.today())
-        input_alley = st.text_input("볼링장 이름", value=DEFAULT_ALLEY)
-        input_ball = st.selectbox("사용한 볼", [NO_BALL] + ball_names)
+        input_alley = st.text_input("볼링장 이름", value=LAST_ALLEY)
+        input_ball = st.selectbox("사용한 볼", BALL_CHOICES, index=LAST_BALL_IDX)
         input_scores = st.text_input("점수 (쉼표/공백으로 구분)", placeholder="예: 180, 205, 190")
         input_allcover = st.multiselect(
             "🎯 올커버였던 게임 (입력한 점수의 순서대로 번호 선택)", options=list(range(1, 13)),
@@ -529,6 +535,7 @@ def period_label(dates, option):
 
 if not base_df.empty:
     df = base_df.copy()
+    df['GameNo'] = df.groupby(df['Date'].dt.date).cumcount() + 1   # 같은 날 몇 번째 게임인지 (입력 순서)
     period_option = st.radio("집계 기준:", ["날짜별", "주별", "월별", "연도별"], horizontal=True)
     df['Period'] = period_label(df['Date'], period_option)
     periods = df.groupby('Period')['Date'].max().sort_values(ascending=False).index.tolist()
@@ -618,6 +625,20 @@ with tab1:
                            hover_data=['게임수', '최고점수'], title="볼링장별 에버리지")
             fig_a.update_layout(xaxis_title="볼링장", yaxis=dict(title="에버리지", range=[0, 310]))
             stretch(st.plotly_chart, fig_a)
+
+        st.divider()
+        go_df = df_view.assign(순서=df_view['GameNo'].clip(upper=8))
+        order = go_df.groupby('순서').agg(게임수=('Score', 'count'), 에버리지=('Score', 'mean'),
+                                         최고점수=('Score', 'max'), **{'200+비율(%)': ('Score', lambda x: (x >= 200).mean() * 100)})
+        order = order.round(1).reset_index()
+        order['게임'] = order['순서'].map(lambda k: "8게임 이후" if k >= 8 else f"{k}게임째")
+        fig_o = px.bar(order, x='게임', y='에버리지', text='에버리지', hover_data=['게임수', '최고점수'],
+                       title="같은 날 게임 순서별 에버리지")
+        fig_o.add_hline(y=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
+        fig_o.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
+        stretch(st.plotly_chart, fig_o)
+        stretch(st.dataframe, order[['게임', '게임수', '에버리지', '최고점수', '200+비율(%)']], hide_index=True)
+        st.caption("같은 날 입력한 순서대로 1게임째, 2게임째…로 셉니다. 게임 수가 적은 순서는 참고만 하세요.")
     else:
         st.write("점수 기록을 추가하면 그래프가 표시됩니다.")
 
@@ -675,7 +696,7 @@ with tab2:
 def frame_table(frame_df):
     """Frames 문자열이 있는 게임 → 프레임 단위 표 (게임 id, 프레임 번호, 1구, 2구, 스트라이크/스페어/오픈)."""
     recs = []
-    for gid, (date, fr_txt) in enumerate(zip(frame_df['Date'], frame_df['Frames'])):
+    for gid, (date, fr_txt, ball) in enumerate(zip(frame_df['Date'], frame_df['Frames'], frame_df['Ball'])):
         toks = [("" if t == "·" else t) for t in str(fr_txt).split()]
         fr = _frame_rolls(toks)
         if fr is None:
@@ -685,7 +706,7 @@ def frame_table(frame_df):
             second = f[1] if len(f) > 1 else None
             strike = first == 10
             spare = (not strike) and second is not None and first + second == 10
-            recs.append({"game": gid, "date": date, "frame": i + 1, "first": first, "second": second,
+            recs.append({"game": gid, "date": date, "ball": ball or "(미선택)", "frame": i + 1, "first": first, "second": second,
                          "x_cnt": toks[i].upper().count("X"),   # 10프레임은 보너스 투구의 X까지 셈
                          "strike": strike, "spare": spare, "open": not strike and not spare})
     return pd.DataFrame(recs)
@@ -697,6 +718,13 @@ with tab_an:
     if ft.empty:
         st.info("프레임 기록이 있는 게임이 없어요. 사이드바의 **📸 점수표 사진으로 입력**으로 저장한 게임부터 분석됩니다.")
     else:
+        ALL_BALLS = "전체 볼"
+        ball_opts = ft.groupby('ball')['game'].nunique().sort_values(ascending=False)
+        ball_sel = st.selectbox("🎳 볼", [ALL_BALLS] + ball_opts.index.tolist(), key="an_ball",
+                                format_func=lambda b: b if b == ALL_BALLS else f"{b} ({ball_opts[b]}게임)")
+        ft_all_balls = ft
+        if ball_sel != ALL_BALLS:
+            ft = ft[ft['ball'] == ball_sel]
         n_all = ft['game'].nunique()
         rng = st.radio("분석 범위", ["전체", "최근 10게임", "최근 30게임"], horizontal=True, key="an_range")
         if rng != "전체":
@@ -744,6 +772,19 @@ with tab_an:
         leave['처리율(%)'] = (leave['처리'] / leave['기회'] * 100).round(1)
         st.caption("🎳 1구 후 남은 핀 수별 스페어 처리")
         stretch(st.dataframe, leave.reset_index(), hide_index=True)
+
+        if ball_sel == ALL_BALLS and ft_all_balls['ball'].nunique() > 1:
+            def _ball_row(x):
+                o = x[~x['strike']]
+                return pd.Series({'게임수': x['game'].nunique(),
+                                  '스트라이크율(%)': x['x_cnt'].sum() / (12 * x['game'].nunique()) * 100,
+                                  '스페어 처리율(%)': o['spare'].mean() * 100 if len(o) else np.nan,
+                                  '오픈율(%)': x['open'].mean() * 100,
+                                  '1구 평균': x['first'].mean()})
+            bt = ft_all_balls.groupby('ball')[ft_all_balls.columns.tolist()].apply(_ball_row).round(1)
+            bt['게임수'] = bt['게임수'].astype(int)
+            st.caption("🎳 볼별 비교 (분석 범위와 관계없이 전체 기간)")
+            stretch(st.dataframe, bt.sort_values('게임수', ascending=False).reset_index().rename(columns={'ball': '볼'}), hide_index=True)
 
         g = ft.groupby('game').agg(날짜=('date', 'first'), 스트라이크=('strike', 'sum'), 스페어=('spare', 'sum'), 오픈=('open', 'sum'))
         g['날짜'] = pd.to_datetime(g['날짜']).dt.strftime('%Y-%m-%d')
