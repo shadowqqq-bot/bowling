@@ -313,9 +313,23 @@ def photo_date(img_bytes):
         return None
 
 
-@st.cache_data(show_spinner=False, max_entries=60)
+def shrink_image(img_bytes, mime, max_side=1600):
+    """업로드 크기를 줄여 전송·인식 시간을 단축. 점수판 글자는 1600px 정도면 충분히 읽힘. 못 열면 원본 그대로."""
+    try:
+        from PIL import Image, ImageOps
+        from io import BytesIO
+        im = ImageOps.exif_transpose(Image.open(BytesIO(img_bytes))).convert("RGB")
+        if max(im.size) > max_side:
+            im.thumbnail((max_side, max_side))
+        buf = BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return img_bytes, mime
+
+
 def gemini_read_sheet(img_bytes, mime, api_key, models):
-    """Gemini로 점수표 사진을 읽어 [{name, frames, score}, ...] 반환. 같은 사진은 다시 호출하지 않음."""
+    """Gemini로 점수표 사진을 읽어 ([{name, frames, score}, ...], 사용한 모델) 반환."""
     import json
     from typing import Optional
     from pydantic import BaseModel
@@ -330,39 +344,77 @@ def gemini_read_sheet(img_bytes, mime, api_key, models):
     class Sheet(BaseModel):
         players: list[Player]
 
+    def config(model, thinking=True):
+        kw = dict(response_mime_type="application/json", response_schema=Sheet)
+        if thinking:   # '생각' 단계를 최소화 → 응답 시간 대폭 단축 (글자 읽기에는 깊은 추론이 필요 없음)
+            kw["thinking_config"] = (types.ThinkingConfig(thinking_budget=0) if model.startswith("gemini-2.")
+                                     else types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW))
+        if model.startswith("gemini-2."):
+            kw["temperature"] = 0
+        return types.GenerateContentConfig(**kw)
+
     client = genai.Client(api_key=api_key)
-    cfg = types.GenerateContentConfig(temperature=0, response_mime_type="application/json", response_schema=Sheet)
+    contents = [types.Part.from_bytes(data=img_bytes, mime_type=mime), GEMINI_PROMPT]
     last_err = None
     for model in models:
-        try:
-            resp = client.models.generate_content(
-                model=model, config=cfg,
-                contents=[types.Part.from_bytes(data=img_bytes, mime_type=mime), GEMINI_PROMPT])
-            return json.loads(resp.text).get("players", [])
-        except Exception as e:
-            msg = str(e).lower()
-            if "not found" in msg or "404" in msg or "not supported" in msg or "limit: 0" in msg:
-                last_err = e   # 이 모델이 없거나 무료 사용량이 0이면 다음 모델로
-                continue
-            raise
+        for thinking in (True, False):
+            try:
+                resp = client.models.generate_content(model=model, config=config(model, thinking), contents=contents)
+                return json.loads(resp.text).get("players", []), model
+            except Exception as e:
+                msg = str(e).lower()
+                if thinking and "thinking" in msg:
+                    continue          # 이 모델이 생각 설정을 지원하지 않으면 설정 없이 재시도
+                if "not found" in msg or "404" in msg or "not supported" in msg or "limit: 0" in msg:
+                    last_err = e      # 이 모델이 없거나 무료 사용량이 0이면 다음 모델로
+                    break
+                raise
     raise last_err or RuntimeError("사용 가능한 Gemini 모델이 없습니다.")
 
 
 def read_score_photos(files):
-    """업로드된 사진들을 읽어 확인용 표(DataFrame)와 안내 메시지를 만든다."""
+    """업로드된 사진들을 동시에 읽어 확인용 표(DataFrame)와 안내 메시지를 만든다."""
+    import hashlib
     api_key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
-    models = tuple(dict.fromkeys([m for m in [st.secrets.get("GEMINI_MODEL", "")] if m] + GEMINI_MODELS))
+    ok_model = st.session_state.get("gemini_ok_model")   # 이전에 성공한 모델을 먼저 시도
+    models = tuple(dict.fromkeys([m for m in [ok_model, st.secrets.get("GEMINI_MODEL", "")] if m] + GEMINI_MODELS))
+    cache = st.session_state.setdefault("ocr_cache", {})  # 같은 사진은 다시 호출하지 않음
+
+    jobs = {}
+    for f in files:
+        data = f.getvalue()
+        h = hashlib.md5(data).hexdigest()
+        if h not in cache:
+            mime = f.type if f.type in ("image/png", "image/webp", "image/heic", "image/heif") else "image/jpeg"
+            jobs[h] = shrink_image(data, mime)
+
+    def work(item):
+        h, (b, m) = item
+        try:
+            return h, gemini_read_sheet(b, m, api_key, models), None
+        except Exception as e:
+            return h, None, e
+
+    errors = {}
+    if jobs:
+        with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as ex:   # 여러 장을 동시에 인식
+            for h, res, err in ex.map(work, jobs.items()):
+                if err is None:
+                    cache[h] = res[0]
+                    st.session_state["gemini_ok_model"] = res[1]
+                else:
+                    errors[h] = err
+
     rows, notes = [], []
     existing = set(zip(base_df['Date'].dt.date, base_df['Score'])) if not base_df.empty else set()
     seen = set()
     for f in files:
         data = f.getvalue()
-        mime = f.type if f.type in ("image/png", "image/webp", "image/heic", "image/heif") else "image/jpeg"
-        try:
-            players = gemini_read_sheet(data, mime, api_key, models)
-        except Exception as e:
-            notes.append(f"❌ {f.name}: 인식 실패 — {str(e)[:150]}")
+        h = hashlib.md5(data).hexdigest()
+        if h in errors or h not in cache:
+            notes.append(f"❌ {f.name}: 인식 실패 — {str(errors.get(h, '알 수 없는 오류'))[:150]}")
             continue
+        players = cache[h]
         when = photo_date(data)
         day = (when or datetime.today()).date()
         mine = [p for p in players if is_my_name(p.get("name", ""))]
