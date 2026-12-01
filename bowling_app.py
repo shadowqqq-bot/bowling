@@ -366,6 +366,9 @@ def read_score_photos(files):
         when = photo_date(data)
         day = (when or datetime.today()).date()
         mine = [p for p in players if is_my_name(p.get("name", ""))]
+        solo = False
+        if not mine and len(players) == 1:   # 혼자 친 게임은 이름과 관계없이 내 기록으로 인식
+            mine, solo = players, True
         if not mine:
             names = ", ".join(p.get("name", "?") for p in players) or "없음"
             notes.append(f"⚠️ {f.name}: '{' / '.join(MY_NAMES)}' 줄을 찾지 못했어요 (읽힌 이름: {names}). 아래 표에서 직접 골라 주세요.")
@@ -374,7 +377,7 @@ def read_score_photos(files):
             shown, calc = p.get("score"), bowling_score(frames)
             score = shown if isinstance(shown, int) and 0 <= shown <= 300 else calc
             ac = is_all_cover(frames)
-            check = []
+            check = ["1인 게임 → 내 기록으로 인식"] if solo else []
             if score is None:
                 check.append("점수 못 읽음")
             elif calc is not None and calc != score:
@@ -425,7 +428,7 @@ with st.sidebar:
             up_key = f"ocr_up_{st.session_state.get('ocr_up_n', 0)}"
             photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
                                       accept_multiple_files=True, key=up_key)
-            st.caption(f"'{' / '.join(MY_NAMES)}' 이름 줄만 읽어요. 날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
+            st.caption(f"'{' / '.join(MY_NAMES)}' 이름 줄만 읽어요 (혼자 친 게임은 이름이 달라도 인식). 날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
             if st.button("🔍 점수 읽기", disabled=not photos):
                 with st.spinner(f"Gemini가 사진 {len(photos)}장을 읽는 중..."):
                     st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(photos)
