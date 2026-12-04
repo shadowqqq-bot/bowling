@@ -353,23 +353,29 @@ def gemini_read_sheet(img_bytes, mime, api_key, models):
             kw["temperature"] = 0
         return types.GenerateContentConfig(**kw)
 
-    client = genai.Client(api_key=api_key)
+    # 요청 하나당 최대 45초, 서버 혼잡 시 재시도는 1번만 (무한 대기 방지)
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
+        timeout=45_000, retry_options=types.HttpRetryOptions(attempts=2, initial_delay=1.0, max_delay=4.0)))
     contents = [types.Part.from_bytes(data=img_bytes, mime_type=mime), GEMINI_PROMPT]
-    last_err = None
+    tried = []
     for model in models:
         for thinking in (True, False):
             try:
                 resp = client.models.generate_content(model=model, config=config(model, thinking), contents=contents)
-                return json.loads(resp.text).get("players", []), model
+                text = resp.text or ""
+                if not text.strip():
+                    raise RuntimeError("빈 응답")
+                return json.loads(text).get("players", []), model
             except Exception as e:
-                msg = str(e).lower()
-                if thinking and "thinking" in msg:
-                    continue          # 이 모델이 생각 설정을 지원하지 않으면 설정 없이 재시도
-                if "not found" in msg or "404" in msg or "not supported" in msg or "limit: 0" in msg:
-                    last_err = e      # 이 모델이 없거나 무료 사용량이 0이면 다음 모델로
-                    break
-                raise
-    raise last_err or RuntimeError("사용 가능한 Gemini 모델이 없습니다.")
+                msg = str(e)
+                low = msg.lower()
+                if thinking and "thinking" in low:
+                    continue          # 생각 설정을 지원하지 않는 모델 → 설정 없이 재시도
+                tried.append(f"[{model}] {type(e).__name__}: {msg[:300]}")
+                if any(k in low for k in ("api key not valid", "api_key_invalid", "permission_denied", "403")):
+                    raise RuntimeError("API 키가 거부됐어요. Secrets의 GEMINI_API_KEY를 확인해 주세요.\n" + tried[-1])
+                break                 # 모델 없음·사용량 초과·서버 혼잡·시간 초과 등 → 다음 모델로
+    raise RuntimeError("모든 모델에서 실패했어요.\n" + "\n".join(tried))
 
 
 def read_score_photos(files):
@@ -412,7 +418,7 @@ def read_score_photos(files):
         data = f.getvalue()
         h = hashlib.md5(data).hexdigest()
         if h in errors or h not in cache:
-            notes.append(f"❌ {f.name}: 인식 실패 — {str(errors.get(h, '알 수 없는 오류'))[:150]}")
+            notes.append(f"❌ {f.name}: 인식 실패\n\n```\n{str(errors.get(h, '알 수 없는 오류'))[:1500]}\n```")
             continue
         players = cache[h]
         when = photo_date(data)
