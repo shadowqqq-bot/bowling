@@ -10,8 +10,8 @@ from datetime import datetime
 from github import Github, GithubException
 from io import StringIO
 
-st.set_page_config(page_title="볼링 에버리지 트래커", page_icon="🎳", layout="wide")
-st.markdown("<h1 style='font-size: 24px;'>🎳 김형용 - 볼링 에버리지 기록 & 분석</h1>", unsafe_allow_html=True)
+st.set_page_config(page_title="볼링 에버리지 트래커", page_icon="🎳", layout="wide",
+                   initial_sidebar_state="collapsed")
 
 DATA_FILE = "bowling_records.csv"
 LESSON_FILE = "bowling_lessons.csv"
@@ -22,6 +22,74 @@ NO_BALL = "(선택 안 함)"
 BALL_COLS = ['제조사', '품명', '코어', '커버스톡', 'TYPE', '마감', 'RG', 'DIFF', 'ASY', '메모']
 BALL_NUM_COLS = ['RG', 'DIFF', 'ASY']
 
+# ───────────────────────── 하단 메뉴바 (AppSheet 스타일) ─────────────────────────
+PAGES = ["home", "input", "records", "analysis", "lesson", "ball"]
+PAGE_LABELS = {   # 줄바꿈 앞 = 아이콘(크게), 뒤 = 메뉴 이름
+    "home": "🏠\n홈", "input": "➕\n입력", "records": "📋\n기록",
+    "analysis": "🎯\n분석", "lesson": "📝\n레슨", "ball": "🎳\n볼링공",
+}
+PAGE_TITLES = {
+    "home": "에버리지 현황", "input": "새 게임 기록", "records": "기록 조회·수정",
+    "analysis": "프레임 분석", "lesson": "레슨 일지", "ball": "볼링공 관리",
+}
+
+APP_CSS = """<style>
+/* 본문: 위 여백 줄이고, 아래는 메뉴바에 가리지 않게 비워 둠 */
+.block-container{padding-top:2.8rem !important;padding-bottom:7rem !important;}
+@media (max-width:640px){
+  .block-container{padding-left:.8rem !important;padding-right:.8rem !important;}
+  .block-container h2{font-size:1.25rem !important;}
+  .block-container h3{font-size:1.1rem !important;}   /* 소제목이 휴대폰에서 너무 크게 보이지 않게 */
+}
+.apptitle{font-size:1.15rem;font-weight:700;margin:0 0 .4rem 0;}
+
+/* 화면 맨 아래 고정 메뉴바 */
+.st-key-bottom_nav{position:fixed !important;left:0;right:0;bottom:0;z-index:1000;
+  background:#ffffff;border-top:1px solid rgba(128,128,128,.28);box-shadow:0 -2px 10px rgba(0,0,0,.08);
+  padding:4px 6px calc(4px + env(safe-area-inset-bottom)) 6px !important;}
+@media (prefers-color-scheme: dark){.st-key-bottom_nav{background:#0e1117;}}
+.st-key-bottom_nav [data-testid="stElementContainer"],
+.st-key-bottom_nav .element-container,
+.st-key-bottom_nav [data-testid="stRadio"]{width:100% !important;}
+.st-key-bottom_nav div[role="radiogroup"]{display:flex !important;flex-wrap:nowrap !important;gap:2px !important;
+  width:100%;max-width:640px;margin:0 auto;}
+/* 메뉴 버튼 (최신 Streamlit: stRadioOption / 구버전: data-baseweb="radio" 둘 다 지원) */
+.st-key-bottom_nav div[role="radiogroup"] > div{flex:1 1 0 !important;min-width:0;}
+.st-key-bottom_nav [data-testid="stRadioOption"],
+.st-key-bottom_nav label[data-baseweb="radio"]{flex:1 1 0 !important;width:100%;min-width:0;justify-content:center;
+  margin:0 !important;padding:5px 0 !important;border-radius:10px;cursor:pointer;}
+.st-key-bottom_nav [data-testid="stRadioOption"] > div{width:100%;justify-content:center;gap:0 !important;}
+.st-key-bottom_nav [data-testid="stRadioOption"] > div > div:first-child,
+.st-key-bottom_nav label[data-baseweb="radio"] > div:first-child{display:none !important;}   /* 동그라미 숨김 */
+.st-key-bottom_nav label[data-baseweb="radio"] > div:last-child{padding-left:0 !important;width:100%;}
+.st-key-bottom_nav [data-testid="stMarkdownContainer"]{width:100%;}
+.st-key-bottom_nav label p{font-size:.7rem !important;line-height:1.25;text-align:center;white-space:pre-line;margin:0;}
+.st-key-bottom_nav label p::first-line{font-size:1.3rem;}
+.st-key-bottom_nav [data-testid="stRadioOption"][data-selected="true"],
+.st-key-bottom_nav label:has(input:checked){background:rgba(255,75,75,.13);}
+.st-key-bottom_nav [data-testid="stRadioOption"][data-selected="true"] p,
+.st-key-bottom_nav label:has(input:checked) p{color:#ff4b4b;font-weight:700;}
+
+/* 저장 완료 알림이 메뉴바에 가리지 않게 */
+[data-testid="stToastContainer"]{bottom:5.5rem !important;}
+</style>"""
+st.markdown(APP_CSS, unsafe_allow_html=True)
+
+# 메뉴를 옮겨도 필터 선택값이 유지되도록 (화면에 안 그려진 위젯 값은 원래 지워짐)
+for _k in ("f_mode", "f_period", "f_alley", "an_ball", "an_range"):
+    if _k in st.session_state:
+        st.session_state[_k] = st.session_state[_k]
+
+try:
+    _nav_box = st.container(key="bottom_nav")   # Streamlit 1.39+ : CSS로 화면 아래에 고정
+except TypeError:
+    _nav_box = st.container()                   # 구버전: 화면 위쪽 가로 메뉴로 표시
+with _nav_box:
+    page = st.radio("메뉴", PAGES, format_func=PAGE_LABELS.get, horizontal=True,
+                    key="nav", label_visibility="collapsed")
+
+st.markdown(f"<div class='apptitle'>🎳 김형용 · {PAGE_TITLES[page]}</div>", unsafe_allow_html=True)
+
 
 # ───────────────────────── 공통 유틸 ─────────────────────────
 def stretch(func, *args, **kwargs):
@@ -30,6 +98,14 @@ def stretch(func, *args, **kwargs):
         return func(*args, width="stretch", **kwargs)
     except Exception:
         return func(*args, use_container_width=True, **kwargs)
+
+
+def show_chart(fig):
+    """휴대폰용 그래프: 여백 축소, 확대/드래그 잠금(스크롤할 때 그래프가 끌려가지 않게), 툴바 숨김."""
+    fig.update_layout(margin=dict(l=8, r=8, t=48, b=8), title_font_size=15, dragmode=False)
+    fig.update_xaxes(fixedrange=True)
+    fig.update_yaxes(fixedrange=True)
+    stretch(st.plotly_chart, fig, config={"displayModeBar": False})
 
 
 def flash(msg, icon="✅"):
@@ -74,7 +150,7 @@ def _fetch_one(token, repo_name, filename):
 
 @st.cache_data(ttl=3600, show_spinner="GitHub에서 데이터를 불러오는 중...")
 def _fetch_all(_token, _repo_name):
-    """CSV 5개를 동시에 읽는다 (차례대로 읽을 때보다 훨씬 빠름). 오류는 캐시되지 않는다."""
+    """CSV 파일들을 동시에 읽는다 (차례대로 읽을 때보다 훨씬 빠름). 오류는 캐시되지 않는다."""
     with ThreadPoolExecutor(max_workers=len(ALL_CSV_FILES)) as ex:
         return dict(ex.map(lambda f: _fetch_one(_token, _repo_name, f), ALL_CSV_FILES))
 
@@ -466,80 +542,215 @@ def read_score_photos(files):
     return df_out, notes
 
 
-# ───────────────────────── 사이드바 ─────────────────────────
+# ───────────────────────── 사이드바 (설정만) ─────────────────────────
 with st.sidebar:
+    st.header("⚙️ 설정")
     if st.button("🔄 GitHub 새로고침"):
         st.cache_data.clear()
         st.rerun()
-
     target_avg = st.number_input("🎯 목표 에버리지 (0이면 숨김)", min_value=0, max_value=300, value=0, step=5)
 
-    st.header("📝 새 게임 기록 추가")
-    with st.expander("📸 점수표 사진으로 입력 (자동 인식)", expanded=bool(st.session_state.get("ocr_df") is not None)):
-        _gk = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
-        if not _gk:
-            st.info("Streamlit Secrets에 `GEMINI_API_KEY` 를 넣으면 사용할 수 있어요. (Google AI Studio에서 무료 발급)")
-        elif not _gk.isascii() or len(_gk) < 20:
-            st.error("Secrets의 `GEMINI_API_KEY` 값이 올바른 키가 아니에요. Google AI Studio에서 발급받은 "
-                     "영문·숫자 키(보통 AIza… 로 시작)를 따옴표 안에 그대로 붙여 넣어 주세요.")
+
+# ───────────────────────── 집계 기준 필터 ─────────────────────────
+ALL_ALLEYS, ALL_PERIODS = "전체 볼링장", "전체 기간"
+MODES = ["날짜별", "주별", "월별", "연도별"]
+
+
+def period_label(dates, option):
+    if option == "날짜별":
+        return dates.dt.strftime('%Y년 %m월 %d일')
+    if option == "주별":
+        return (dates - pd.to_timedelta(dates.dt.weekday, unit='D')).dt.strftime('%Y년 %m월 %d일(주간)')
+    if option == "월별":
+        return dates.dt.strftime('%Y년 %m월')
+    return dates.dt.strftime('%Y년')
+
+
+def filter_bar():
+    """접이식 '기간·볼링장' 필터를 그리고 (df, df_alley, df_view, stats_df, 집계기준, 기간, 볼링장) 반환.
+    기록이 있을 때만 호출."""
+    df = base_df.copy()
+    df['GameNo'] = df.groupby(df['Date'].dt.date).cumcount() + 1   # 같은 날 몇 번째 게임인지 (입력 순서)
+    mode = st.session_state.get("f_mode", MODES[0])
+    if mode not in MODES:
+        st.session_state.pop("f_mode", None)
+        mode = MODES[0]
+    df['Period'] = period_label(df['Date'], mode)
+    periods = df.groupby('Period')['Date'].max().sort_values(ascending=False).index.tolist()
+    alleys = df['Alley'].value_counts().index.tolist()
+    # 집계 기준이 바뀌었거나 기록이 지워져 예전 선택값이 목록에 없으면 '전체'로 되돌림
+    if st.session_state.get("f_period", ALL_PERIODS) not in [ALL_PERIODS] + periods:
+        st.session_state.pop("f_period", None)
+    if st.session_state.get("f_alley", ALL_ALLEYS) not in [ALL_ALLEYS] + alleys:
+        st.session_state.pop("f_alley", None)
+
+    with st.expander("🔎 기간 · 볼링장 선택"):
+        st.radio("집계 기준", MODES, horizontal=True, key="f_mode")
+        sel_period = st.selectbox(
+            "📅 기간", [ALL_PERIODS] + periods, key="f_period",
+            format_func=lambda x: x if x == ALL_PERIODS else f"{x} ({(df['Period'] == x).sum()}게임)")
+        alley_option = st.selectbox(
+            "🏢 볼링장", [ALL_ALLEYS] + alleys, key="f_alley",
+            format_func=lambda a: a if a == ALL_ALLEYS else f"{a} ({(df['Alley'] == a).sum()}게임)")
+    st.caption(f"📌 {mode} · {sel_period} · {alley_option}")
+
+    df_alley = df if alley_option == ALL_ALLEYS else df[df['Alley'] == alley_option]
+    df_view = df_alley if sel_period == ALL_PERIODS else df_alley[df_alley['Period'] == sel_period]
+    stats_df = summarize(df_alley, 'Period', sort=False)
+    return df, df_alley, df_view, stats_df, mode, sel_period, alley_option
+
+
+NO_DATA_MSG = "아직 등록된 볼링 점수 기록이 없습니다. 아래 **➕ 입력** 메뉴에서 첫 점수를 입력해 보세요!"
+
+
+# ═════════════════════════ 페이지: 홈 (지표 + 그래프) ═════════════════════════
+if page == "home":
+    if base_df.empty:
+        st.info(NO_DATA_MSG)
+    else:
+        df, df_alley, df_view, stats_df, period_option, sel_period, alley_option = filter_bar()
+        if df_view.empty:
+            st.warning("선택한 기간과 볼링장에 해당하는 기록이 없어요.")
         else:
-            up_key = f"ocr_up_{st.session_state.get('ocr_up_n', 0)}"
-            photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
-                                      accept_multiple_files=True, key=up_key)
-            st.caption(f"'{' / '.join(MY_NAMES)}' 이름 줄만 읽어요 (혼자 친 게임은 이름이 달라도 인식). 날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
-            if st.button("🔍 점수 읽기", disabled=not photos):
-                with st.spinner(f"Gemini가 사진 {len(photos)}장을 읽는 중..."):
-                    st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(photos)
-                st.session_state["ocr_ver"] = st.session_state.get("ocr_ver", 0) + 1
+            overall = df_view['Score'].mean()
+            recent10 = df_view['Score'].tail(10).mean()
+            recent30 = df_view['Score'].tail(30).mean()
+            std = df_view['Score'].std()
+            ac = df_view['AllCover'].dropna()
+            metric_grid([
+                ("총 게임 수", f"{len(df_view)} 게임", None, None),
+                ("에버리지", f"{overall:.1f} 점", None, None),
+                ("최고 점수", f"{df_view['Score'].max()} 점", None, None),
+                ("최저 점수", f"{df_view['Score'].min()} 점", None, None),
+                ("최근 10게임 평균", f"{recent10:.1f} 점", recent10 - overall, None),
+                ("최근 30게임 평균", f"{recent30:.1f} 점", recent30 - overall, None),
+                ("200점 이상 비율", f"{(df_view['Score'] >= 200).mean() * 100:.1f} %", None, None),
+                ("표준편차 (기복)", f"{std:.1f}" if pd.notna(std) else "-", None, None),
+                ("올커버 비율", f"{ac.mean() * 100:.1f} %" if len(ac) else "-", None,
+                 f"{int(ac.sum())}/{len(ac)}게임 기록 기준" if len(ac) else "기록 없음"),
+            ])
+            st.divider()
 
-            ocr_df = st.session_state.get("ocr_df")
-            if ocr_df is not None:
-                for n in st.session_state.get("ocr_notes", []):
-                    st.warning(n)
-                if ocr_df.empty:
-                    st.error("읽어 온 게임이 없어요. 점수판이 잘 보이게 다시 찍어 주세요.")
-                else:
-                    st.caption("숫자가 틀렸으면 표에서 바로 고친 뒤 저장하세요. ✔ 표시는 프레임 기호로 계산한 점수와 화면 점수가 같다는 뜻이에요.")
-                    ocr_edit = st.data_editor(
-                        ocr_df, hide_index=True, key=f"ocr_editor_{st.session_state.get('ocr_ver', 0)}",
-                        disabled=["이름", "확인"],
-                        column_config={
-                            "저장": st.column_config.CheckboxColumn("저장", width="small"),
-                            "날짜": st.column_config.DateColumn("날짜", format="YYYY-MM-DD", required=True),
-                            "점수": st.column_config.NumberColumn("점수", min_value=0, max_value=300, step=1),
-                            "올커버": st.column_config.SelectboxColumn("올커버", options=["O", "X"]),
+            fig_p = go.Figure()
+            fig_p.add_trace(go.Scatter(
+                x=stats_df['Period'], y=stats_df['에버리지'],
+                mode='lines+markers+text', name='기간 평균',
+                text=stats_df['에버리지'], textposition='top center',
+                line=dict(color='#1f77b4', width=3)
+            ))
+            fig_p.add_trace(go.Bar(
+                x=stats_df['Period'], y=stats_df['게임수'],
+                name='게임 수', yaxis='y2', opacity=0.2, marker_color='gray'
+            ))
+            if target_avg > 0:
+                fig_p.add_hline(y=target_avg, line_dash="dash", line_color="green",
+                                annotation_text=f"목표 {target_avg}", annotation_position="top left")
+            fig_p.update_layout(
+                title=f"{period_option} 에버리지 추이" + ("" if alley_option == ALL_ALLEYS else f" · {alley_option}"),
+                xaxis=dict(title="", type='category'),
+                yaxis=dict(title="에버리지", range=[0, 310]),
+                yaxis2=dict(title="게임 수", overlaying='y', side='right', showgrid=False),
+                hovermode="x unified", legend=dict(orientation="h", y=-0.25)
+            )
+            show_chart(fig_p)
+
+            v_avg = df_view['Score'].mean()
+            fig_h = px.histogram(df_view, x='Score', labels={'Score': '점수'},
+                                 title="점수 분포" + ("" if sel_period == ALL_PERIODS else f" · {sel_period}"))
+            fig_h.update_traces(xbins=dict(start=0, end=310, size=10))
+            fig_h.add_vline(x=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
+            fig_h.update_layout(bargap=0.05, xaxis=dict(range=[0, 310]), yaxis_title="게임 수")
+            show_chart(fig_h)
+
+            if alley_option == ALL_ALLEYS and df['Alley'].nunique() > 1:
+                alley_stats = summarize(df, 'Alley').sort_values('게임수', ascending=False).reset_index(drop=True)
+                fig_a = px.bar(alley_stats, x='Alley', y='에버리지', text='에버리지',
+                               hover_data=['게임수', '최고점수'], title="볼링장별 에버리지")
+                fig_a.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
+                show_chart(fig_a)
+
+            go_df = df_view.assign(순서=df_view['GameNo'].clip(upper=8))
+            order = go_df.groupby('순서').agg(게임수=('Score', 'count'), 에버리지=('Score', 'mean'),
+                                             최고점수=('Score', 'max'), **{'200+비율(%)': ('Score', lambda x: (x >= 200).mean() * 100)})
+            order = order.round(1).reset_index()
+            order['게임'] = order['순서'].map(lambda k: "8게임 이후" if k >= 8 else f"{k}게임째")
+            fig_o = px.bar(order, x='게임', y='에버리지', text='에버리지', hover_data=['게임수', '최고점수'],
+                           title="같은 날 게임 순서별 에버리지")
+            fig_o.add_hline(y=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
+            fig_o.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
+            show_chart(fig_o)
+            stretch(st.dataframe, order[['게임', '게임수', '에버리지', '최고점수', '200+비율(%)']], hide_index=True)
+            st.caption("같은 날 입력한 순서대로 1게임째, 2게임째…로 셉니다. 게임 수가 적은 순서는 참고만 하세요.")
+
+
+# ═════════════════════════ 페이지: 입력 ═════════════════════════
+elif page == "input":
+    st.subheader("📸 점수표 사진으로 입력")
+    _gk = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+    if not _gk:
+        st.info("Streamlit Secrets에 `GEMINI_API_KEY` 를 넣으면 사용할 수 있어요. (Google AI Studio에서 무료 발급)")
+    elif not _gk.isascii() or len(_gk) < 20:
+        st.error("Secrets의 `GEMINI_API_KEY` 값이 올바른 키가 아니에요. Google AI Studio에서 발급받은 "
+                 "영문·숫자 키(보통 AIza… 로 시작)를 따옴표 안에 그대로 붙여 넣어 주세요.")
+    else:
+        up_key = f"ocr_up_{st.session_state.get('ocr_up_n', 0)}"
+        photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+                                  accept_multiple_files=True, key=up_key)
+        st.caption(f"'{' / '.join(MY_NAMES)}' 이름 줄만 읽어요 (혼자 친 게임은 이름이 달라도 인식). 날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
+        if st.button("🔍 점수 읽기", disabled=not photos, type="primary"):
+            with st.spinner(f"Gemini가 사진 {len(photos)}장을 읽는 중..."):
+                st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(photos)
+            st.session_state["ocr_ver"] = st.session_state.get("ocr_ver", 0) + 1
+
+        ocr_df = st.session_state.get("ocr_df")
+        if ocr_df is not None:
+            for n in st.session_state.get("ocr_notes", []):
+                st.warning(n)
+            if ocr_df.empty:
+                st.error("읽어 온 게임이 없어요. 점수판이 잘 보이게 다시 찍어 주세요.")
+            else:
+                st.caption("숫자가 틀렸으면 표에서 바로 고친 뒤 저장하세요. ✔ 표시는 프레임 기호로 계산한 점수와 화면 점수가 같다는 뜻이에요.")
+                ocr_edit = st.data_editor(
+                    ocr_df, hide_index=True, key=f"ocr_editor_{st.session_state.get('ocr_ver', 0)}",
+                    disabled=["이름", "확인"],
+                    column_config={
+                        "저장": st.column_config.CheckboxColumn("저장", width="small"),
+                        "날짜": st.column_config.DateColumn("날짜", format="YYYY-MM-DD", required=True),
+                        "점수": st.column_config.NumberColumn("점수", min_value=0, max_value=300, step=1),
+                        "올커버": st.column_config.SelectboxColumn("올커버", options=["O", "X"]),
+                    })
+                o_alley = st.text_input("볼링장", value=LAST_ALLEY, key="ocr_alley")
+                o_ball = st.selectbox("사용한 볼", BALL_CHOICES, index=LAST_BALL_IDX, key="ocr_ball")
+                c_save, c_cancel = st.columns(2)
+                if c_save.button("💾 선택한 게임 저장", type="primary"):
+                    pick = ocr_edit[ocr_edit["저장"] & ocr_edit["점수"].notna()]
+                    if pick.empty:
+                        st.error("저장할 게임을 체크해 주세요.")
+                    else:
+                        new_rows = pd.DataFrame({
+                            'Date': pd.to_datetime(pick["날짜"]).values,
+                            'Alley': o_alley.strip() or DEFAULT_ALLEY,
+                            'Score': pick["점수"].astype(int).values,
+                            'Ball': "" if o_ball == NO_BALL else o_ball,
+                            'AllCover': pick["올커버"].map({"O": 1, "X": 0}).values,
+                            'Frames': pick["프레임"].fillna("").astype(str).str.strip().values,
                         })
-                    o_alley = st.text_input("볼링장", value=LAST_ALLEY, key="ocr_alley")
-                    o_ball = st.selectbox("사용한 볼", BALL_CHOICES, index=LAST_BALL_IDX, key="ocr_ball")
-                    c_save, c_cancel = st.columns(2)
-                    if c_save.button("💾 선택한 게임 저장", type="primary"):
-                        pick = ocr_edit[ocr_edit["저장"] & ocr_edit["점수"].notna()]
-                        if pick.empty:
-                            st.error("저장할 게임을 체크해 주세요.")
-                        else:
-                            new_rows = pd.DataFrame({
-                                'Date': pd.to_datetime(pick["날짜"]).values,
-                                'Alley': o_alley.strip() or DEFAULT_ALLEY,
-                                'Score': pick["점수"].astype(int).values,
-                                'Ball': "" if o_ball == NO_BALL else o_ball,
-                                'AllCover': pick["올커버"].map({"O": 1, "X": 0}).values,
-                                'Frames': pick["프레임"].fillna("").astype(str).str.strip().values,
-                            })
-                            merged = new_rows if base_df.empty else pd.concat([base_df, new_rows], ignore_index=True)
-                            merged = merged.sort_values(by='Date', kind='stable').reset_index(drop=True)
-                            if save_csv_to_github(merged, DATA_FILE, file_sha, "점수표 사진으로 볼링 점수 추가"):
-                                for k in ("ocr_df", "ocr_notes"):
-                                    st.session_state.pop(k, None)
-                                st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
-                                flash(f"사진에서 {len(new_rows)}게임 저장 완료!")
-                                st.rerun()
-                    if c_cancel.button("취소"):
-                        for k in ("ocr_df", "ocr_notes"):
-                            st.session_state.pop(k, None)
-                        st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
-                        st.rerun()
+                        merged = new_rows if base_df.empty else pd.concat([base_df, new_rows], ignore_index=True)
+                        merged = merged.sort_values(by='Date', kind='stable').reset_index(drop=True)
+                        if save_csv_to_github(merged, DATA_FILE, file_sha, "점수표 사진으로 볼링 점수 추가"):
+                            for k in ("ocr_df", "ocr_notes"):
+                                st.session_state.pop(k, None)
+                            st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
+                            flash(f"사진에서 {len(new_rows)}게임 저장 완료!")
+                            st.rerun()
+                if c_cancel.button("취소"):
+                    for k in ("ocr_df", "ocr_notes"):
+                        st.session_state.pop(k, None)
+                    st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
+                    st.rerun()
 
-    st.caption("✍️ 직접 입력")
+    st.divider()
+    st.subheader("✍️ 직접 입력")
     with st.form("record_form", clear_on_submit=True):
         input_date = st.date_input("날짜", datetime.today())
         input_alley = st.text_input("볼링장 이름", value=LAST_ALLEY)
@@ -549,7 +760,7 @@ with st.sidebar:
             "🎯 올커버였던 게임 (입력한 점수의 순서대로 번호 선택)", options=list(range(1, 13)),
             format_func=lambda i: f"{i}게임", placeholder="없으면 비워 두세요",
             help="올커버 = 오픈 프레임 없이 모든 프레임을 스트라이크 또는 스페어로 처리한 게임")
-        submitted = st.form_submit_button("기록 저장")
+        submitted = st.form_submit_button("기록 저장", type="primary")
 
         if submitted:
             tokens = [t for t in re.split(r"[,\s]+", input_scores.strip()) if t]
@@ -580,132 +791,13 @@ with st.sidebar:
                     flash(msg, "⚠️" if rejected else "✅")
                     st.rerun()
 
-# ───────────────────────── 집계 기준 + 지표 ─────────────────────────
-ALL_ALLEYS, ALL_PERIODS = "전체 볼링장", "전체 기간"
 
-
-def period_label(dates, option):
-    if option == "날짜별":
-        return dates.dt.strftime('%Y년 %m월 %d일')
-    if option == "주별":
-        return (dates - pd.to_timedelta(dates.dt.weekday, unit='D')).dt.strftime('%Y년 %m월 %d일(주간)')
-    if option == "월별":
-        return dates.dt.strftime('%Y년 %m월')
-    return dates.dt.strftime('%Y년')
-
-
-if not base_df.empty:
-    df = base_df.copy()
-    df['GameNo'] = df.groupby(df['Date'].dt.date).cumcount() + 1   # 같은 날 몇 번째 게임인지 (입력 순서)
-    period_option = st.radio("집계 기준:", ["날짜별", "주별", "월별", "연도별"], horizontal=True)
-    df['Period'] = period_label(df['Date'], period_option)
-    periods = df.groupby('Period')['Date'].max().sort_values(ascending=False).index.tolist()
-    alleys = df['Alley'].value_counts().index.tolist()
-
-    f1, f2 = st.columns(2)
-    sel_period = f1.selectbox("📅 기간", [ALL_PERIODS] + periods, key=f"period_pick_{period_option}",
-                              format_func=lambda x: x if x == ALL_PERIODS else f"{x} ({(df['Period'] == x).sum()}게임)")
-    alley_option = f2.selectbox("🏢 볼링장", [ALL_ALLEYS] + alleys,
-                                format_func=lambda a: a if a == ALL_ALLEYS else f"{a} ({(df['Alley'] == a).sum()}게임)")
-
-    df_alley = df if alley_option == ALL_ALLEYS else df[df['Alley'] == alley_option]   # 추이 그래프·요약표·기록 수정
-    df_view = df_alley if sel_period == ALL_PERIODS else df_alley[df_alley['Period'] == sel_period]  # 지표·분포·분석
-    stats_df = summarize(df_alley, 'Period', sort=False)
-
-    if df_view.empty:
-        st.warning("선택한 기간과 볼링장에 해당하는 기록이 없어요.")
+# ═════════════════════════ 페이지: 기록 조회·수정 ═════════════════════════
+elif page == "records":
+    if base_df.empty:
+        st.info(NO_DATA_MSG)
     else:
-        overall = df_view['Score'].mean()
-        recent10 = df_view['Score'].tail(10).mean()
-        recent30 = df_view['Score'].tail(30).mean()
-        std = df_view['Score'].std()
-        ac = df_view['AllCover'].dropna()
-        metric_grid([
-            ("총 게임 수", f"{len(df_view)} 게임", None, None),
-            ("에버리지", f"{overall:.1f} 점", None, None),
-            ("최고 점수", f"{df_view['Score'].max()} 점", None, None),
-            ("최저 점수", f"{df_view['Score'].min()} 점", None, None),
-            ("최근 10게임 평균", f"{recent10:.1f} 점", recent10 - overall, None),
-            ("최근 30게임 평균", f"{recent30:.1f} 점", recent30 - overall, None),
-            ("200점 이상 비율", f"{(df_view['Score'] >= 200).mean() * 100:.1f} %", None, None),
-            ("표준편차 (기복)", f"{std:.1f}" if pd.notna(std) else "-", None, None),
-            ("올커버 비율", f"{ac.mean() * 100:.1f} %" if len(ac) else "-", None,
-             f"{int(ac.sum())}/{len(ac)}게임 기록 기준" if len(ac) else "기록 없음"),
-        ])
-    st.caption(f"📌 {sel_period} · {alley_option} 기준")
-    st.divider()
-else:
-    df = df_view = df_alley = base_df.copy()
-    alley_option, sel_period, period_option = ALL_ALLEYS, ALL_PERIODS, "날짜별"
-    stats_df = pd.DataFrame()
-    st.info("아직 등록된 볼링 점수 기록이 없습니다. 왼쪽 상단 `[>]` 메뉴를 열어 첫 점수를 입력해 보세요!")
-
-# ───────────────────────── 탭 ─────────────────────────
-tab1, tab2, tab_an, tab4, tab6 = st.tabs(["📈 그래프", "📋 기록", "🎯 분석", "📝 레슨", "🎳 볼링공"])
-
-# 탭 1: 그래프
-with tab1:
-    if not df_view.empty:
-        fig_p = go.Figure()
-        fig_p.add_trace(go.Scatter(
-            x=stats_df['Period'], y=stats_df['에버리지'],
-            mode='lines+markers+text', name='기간 평균',
-            text=stats_df['에버리지'], textposition='top center',
-            line=dict(color='#1f77b4', width=3)
-        ))
-        fig_p.add_trace(go.Bar(
-            x=stats_df['Period'], y=stats_df['게임수'],
-            name='게임 수', yaxis='y2', opacity=0.2, marker_color='gray'
-        ))
-        if target_avg > 0:
-            fig_p.add_hline(y=target_avg, line_dash="dash", line_color="green",
-                            annotation_text=f"목표 {target_avg}", annotation_position="top left")
-        fig_p.update_layout(
-            title=f"{period_option} 에버리지 추이" + ("" if alley_option == ALL_ALLEYS else f" · {alley_option}"),
-            xaxis=dict(title="기간", type='category'),
-            yaxis=dict(title="에버리지", range=[0, 310]),
-            yaxis2=dict(title="게임 수", overlaying='y', side='right', showgrid=False),
-            hovermode="x unified"
-        )
-        stretch(st.plotly_chart, fig_p)
-
-        st.divider()
-
-        v_avg = df_view['Score'].mean()
-        fig_h = px.histogram(df_view, x='Score', labels={'Score': '점수'},
-                             title="점수 분포" + ("" if sel_period == ALL_PERIODS else f" · {sel_period}"))
-        fig_h.update_traces(xbins=dict(start=0, end=310, size=10))
-        fig_h.add_vline(x=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
-        fig_h.update_layout(bargap=0.05, xaxis=dict(range=[0, 310]), yaxis_title="게임 수")
-        stretch(st.plotly_chart, fig_h)
-
-        if alley_option == ALL_ALLEYS and df['Alley'].nunique() > 1:
-            st.divider()
-            alley_stats = summarize(df, 'Alley').sort_values('게임수', ascending=False).reset_index(drop=True)
-            fig_a = px.bar(alley_stats, x='Alley', y='에버리지', text='에버리지',
-                           hover_data=['게임수', '최고점수'], title="볼링장별 에버리지")
-            fig_a.update_layout(xaxis_title="볼링장", yaxis=dict(title="에버리지", range=[0, 310]))
-            stretch(st.plotly_chart, fig_a)
-
-        st.divider()
-        go_df = df_view.assign(순서=df_view['GameNo'].clip(upper=8))
-        order = go_df.groupby('순서').agg(게임수=('Score', 'count'), 에버리지=('Score', 'mean'),
-                                         최고점수=('Score', 'max'), **{'200+비율(%)': ('Score', lambda x: (x >= 200).mean() * 100)})
-        order = order.round(1).reset_index()
-        order['게임'] = order['순서'].map(lambda k: "8게임 이후" if k >= 8 else f"{k}게임째")
-        fig_o = px.bar(order, x='게임', y='에버리지', text='에버리지', hover_data=['게임수', '최고점수'],
-                       title="같은 날 게임 순서별 에버리지")
-        fig_o.add_hline(y=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
-        fig_o.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
-        stretch(st.plotly_chart, fig_o)
-        stretch(st.dataframe, order[['게임', '게임수', '에버리지', '최고점수', '200+비율(%)']], hide_index=True)
-        st.caption("같은 날 입력한 순서대로 1게임째, 2게임째…로 셉니다. 게임 수가 적은 순서는 참고만 하세요.")
-    else:
-        st.write("점수 기록을 추가하면 그래프가 표시됩니다.")
-
-# 탭 2: 기록 조회 및 수정
-with tab2:
-    if not df.empty:
+        df, df_alley, df_view, stats_df, period_option, sel_period, alley_option = filter_bar()
         st.subheader(f"📊 {period_option} 요약 통계" + ("" if alley_option == ALL_ALLEYS else f" · {alley_option}"))
         stretch(st.dataframe, stats_df.iloc[::-1], hide_index=True)
         if alley_option == ALL_ALLEYS and df['Alley'].nunique() > 1:
@@ -714,7 +806,7 @@ with tab2:
 
         st.divider()
         st.subheader("✏️ 전체 기록 수정 및 삭제")
-        st.caption("💡 표의 날짜, 볼링장, 점수, 사용 볼, 올커버(O/X)를 클릭해 수정하거나, 맨 왼쪽 체크박스를 선택해 행을 삭제한 뒤 아래 **'변경사항 저장하기'** 버튼을 눌러주세요.")
+        st.caption("💡 표의 날짜, 볼링장, 점수, 사용 볼, 올커버(O/X)를 눌러 수정하거나, 맨 왼쪽 체크박스로 행을 선택해 삭제한 뒤 아래 **'변경사항 저장하기'** 버튼을 눌러주세요.")
 
         edit_src = base_df if alley_option == ALL_ALLEYS else base_df[base_df['Alley'] == alley_option]
         if alley_option != ALL_ALLEYS:
@@ -750,10 +842,9 @@ with tab2:
             if save_csv_to_github(cleaned, DATA_FILE, file_sha, "볼링 기록 수정/삭제 반영"):
                 flash("수정된 기록이 저장되었습니다!")
                 st.rerun()
-    else:
-        st.write("조회할 기록이 없습니다.")
 
-# 탭: 분석 (프레임 기록 기반)
+
+# ═════════════════════════ 페이지: 분석 (프레임 기록 기반) ═════════════════════════
 def frame_table(frame_df):
     """Frames 문자열이 있는 게임 → 프레임 단위 표 (게임 id, 프레임 번호, 1구, 2구, 스트라이크/스페어/오픈)."""
     recs = []
@@ -773,88 +864,94 @@ def frame_table(frame_df):
     return pd.DataFrame(recs)
 
 
-with tab_an:
-    has_fr = df_view[df_view['Frames'].str.strip() != ''] if not df_view.empty else df_view
-    ft = frame_table(has_fr) if not has_fr.empty else pd.DataFrame()
-    if ft.empty:
-        st.info("프레임 기록이 있는 게임이 없어요. 사이드바의 **📸 점수표 사진으로 입력**으로 저장한 게임부터 분석됩니다.")
+if page == "analysis":
+    if base_df.empty:
+        st.info(NO_DATA_MSG)
     else:
-        ALL_BALLS = "전체 볼"
-        ball_opts = ft.groupby('ball')['game'].nunique().sort_values(ascending=False)
-        ball_sel = st.selectbox("🎳 볼", [ALL_BALLS] + ball_opts.index.tolist(), key="an_ball",
-                                format_func=lambda b: b if b == ALL_BALLS else f"{b} ({ball_opts[b]}게임)")
-        ft_all_balls = ft
-        if ball_sel != ALL_BALLS:
-            ft = ft[ft['ball'] == ball_sel]
-        n_all = ft['game'].nunique()
-        rng = st.radio("분석 범위", ["전체", "최근 10게임", "최근 30게임"], horizontal=True, key="an_range")
-        if rng != "전체":
-            keep = sorted(ft['game'].unique())[-int(rng.split()[1].replace("게임", "")):]
-            ft = ft[ft['game'].isin(keep)]
-        n = ft['game'].nunique()
+        df, df_alley, df_view, stats_df, period_option, sel_period, alley_option = filter_bar()
+        has_fr = df_view[df_view['Frames'].str.strip() != ''] if not df_view.empty else df_view
+        ft = frame_table(has_fr) if not has_fr.empty else pd.DataFrame()
+        if ft.empty:
+            st.info("프레임 기록이 있는 게임이 없어요. **➕ 입력** 메뉴의 **📸 점수표 사진으로 입력**으로 저장한 게임부터 분석됩니다.")
+        else:
+            ALL_BALLS = "전체 볼"
+            ball_opts = ft.groupby('ball')['game'].nunique().sort_values(ascending=False)
+            if st.session_state.get("an_ball", ALL_BALLS) not in [ALL_BALLS] + ball_opts.index.tolist():
+                st.session_state.pop("an_ball", None)
+            ball_sel = st.selectbox("🎳 볼", [ALL_BALLS] + ball_opts.index.tolist(), key="an_ball",
+                                    format_func=lambda b: b if b == ALL_BALLS else f"{b} ({ball_opts[b]}게임)")
+            ft_all_balls = ft
+            if ball_sel != ALL_BALLS:
+                ft = ft[ft['ball'] == ball_sel]
+            n_all = ft['game'].nunique()
+            rng = st.radio("분석 범위", ["전체", "최근 10게임", "최근 30게임"], horizontal=True, key="an_range")
+            if rng != "전체":
+                keep = sorted(ft['game'].unique())[-int(rng.split()[1].replace("게임", "")):]
+                ft = ft[ft['game'].isin(keep)]
+            n = ft['game'].nunique()
 
-        opp = ft[~ft['strike']]                                   # 스페어 기회
-        single = opp[opp['first'] == 9]                            # 1구 9핀 → 남은 핀 1개
-        multi = opp[opp['first'] < 9]
-        st_frames = ft[(ft['frame'] <= 9) & ft['strike']]
-        nxt = ft.set_index(['game', 'frame'])['strike']
-        doubles = [nxt.get((g, f + 1), False) for g, f in zip(st_frames['game'], st_frames['frame'])]
-        pct = lambda x: f"{x * 100:.1f} %" if pd.notna(x) else "-"
+            opp = ft[~ft['strike']]                                   # 스페어 기회
+            single = opp[opp['first'] == 9]                            # 1구 9핀 → 남은 핀 1개
+            multi = opp[opp['first'] < 9]
+            st_frames = ft[(ft['frame'] <= 9) & ft['strike']]
+            nxt = ft.set_index(['game', 'frame'])['strike']
+            doubles = [nxt.get((g, f + 1), False) for g, f in zip(st_frames['game'], st_frames['frame'])]
+            pct = lambda x: f"{x * 100:.1f} %" if pd.notna(x) else "-"
 
-        metric_grid([
-            ("분석한 게임", f"{n} 게임", None, f"프레임 기록 {n_all}게임 중" if n != n_all else None),
-            ("1구 평균 핀 수", f"{ft['first'].mean():.2f} 개", None, None),
-            ("스트라이크율", pct(ft['x_cnt'].sum() / (12 * n)), None, f"게임당 {ft['x_cnt'].sum() / n:.1f}개 / 12구"),
-            ("스페어 처리율", pct(opp['spare'].mean()) if len(opp) else "-", None, f"게임당 {ft['spare'].sum() / n:.1f}개"),
-            ("오픈 프레임율", pct(ft['open'].mean()), None, f"게임당 {ft['open'].sum() / n:.1f}개"),
-            ("더블 성공률", pct(np.mean(doubles)) if doubles else "-", None, "스트라이크 다음 프레임도 X"),
-            ("1핀 스페어 처리율", pct(single['spare'].mean()) if len(single) else "-", None, f"{int(single['spare'].sum())}/{len(single)}"),
-            ("2핀↑ 스페어 처리율", pct(multi['spare'].mean()) if len(multi) else "-", None, f"{int(multi['spare'].sum())}/{len(multi)}"),
-        ])
-        st.caption("스트라이크율 = 전체 스트라이크 수 ÷ (게임 수 × 12구). 10프레임 보너스 투구의 스트라이크도 포함해요. "
-                   "오픈율은 프레임(1~10) 기준, 스페어 처리율은 1구에 스트라이크가 아닌 프레임 기준이에요. "
-                   "'1핀'은 1구에 9개를 쓰러뜨린 경우예요.")
+            metric_grid([
+                ("분석한 게임", f"{n} 게임", None, f"프레임 기록 {n_all}게임 중" if n != n_all else None),
+                ("1구 평균 핀 수", f"{ft['first'].mean():.2f} 개", None, None),
+                ("스트라이크율", pct(ft['x_cnt'].sum() / (12 * n)), None, f"게임당 {ft['x_cnt'].sum() / n:.1f}개 / 12구"),
+                ("스페어 처리율", pct(opp['spare'].mean()) if len(opp) else "-", None, f"게임당 {ft['spare'].sum() / n:.1f}개"),
+                ("오픈 프레임율", pct(ft['open'].mean()), None, f"게임당 {ft['open'].sum() / n:.1f}개"),
+                ("더블 성공률", pct(np.mean(doubles)) if doubles else "-", None, "스트라이크 다음 프레임도 X"),
+                ("1핀 스페어 처리율", pct(single['spare'].mean()) if len(single) else "-", None, f"{int(single['spare'].sum())}/{len(single)}"),
+                ("2핀↑ 스페어 처리율", pct(multi['spare'].mean()) if len(multi) else "-", None, f"{int(multi['spare'].sum())}/{len(multi)}"),
+            ])
+            st.caption("스트라이크율 = 전체 스트라이크 수 ÷ (게임 수 × 12구). 10프레임 보너스 투구의 스트라이크도 포함해요. "
+                       "오픈율은 프레임(1~10) 기준, 스페어 처리율은 1구에 스트라이크가 아닌 프레임 기준이에요. "
+                       "'1핀'은 1구에 9개를 쓰러뜨린 경우예요.")
 
-        st.divider()
-        by_f = ft.groupby('frame').agg(strike=('strike', 'mean'), spare=('spare', 'mean'), open=('open', 'mean')) * 100
-        fig_f = go.Figure()
-        for col, name, color in [('strike', '스트라이크', '#1f77b4'), ('spare', '스페어', '#2ca02c'), ('open', '오픈', '#d62728')]:
-            fig_f.add_trace(go.Bar(x=by_f.index, y=by_f[col].round(1), name=name, marker_color=color))
-        fig_f.update_layout(title="프레임별 결과 비율 (%)", barmode='stack', xaxis=dict(title="프레임", dtick=1),
-                            yaxis=dict(title="%", range=[0, 100]), legend=dict(orientation="h", y=-0.25))
-        stretch(st.plotly_chart, fig_f)
+            st.divider()
+            by_f = ft.groupby('frame').agg(strike=('strike', 'mean'), spare=('spare', 'mean'), open=('open', 'mean')) * 100
+            fig_f = go.Figure()
+            for col, name, color in [('strike', '스트라이크', '#1f77b4'), ('spare', '스페어', '#2ca02c'), ('open', '오픈', '#d62728')]:
+                fig_f.add_trace(go.Bar(x=by_f.index, y=by_f[col].round(1), name=name, marker_color=color))
+            fig_f.update_layout(title="프레임별 결과 비율 (%)", barmode='stack', xaxis=dict(title="프레임", dtick=1),
+                                yaxis=dict(title="%", range=[0, 100]), legend=dict(orientation="h", y=-0.25))
+            show_chart(fig_f)
 
-        dist = ft['first'].value_counts().reindex(range(11), fill_value=0)
-        fig_d = px.bar(x=dist.index, y=dist.values, labels={'x': '1구 핀 수', 'y': '프레임 수'}, title="1구 핀 수 분포")
-        fig_d.update_layout(xaxis=dict(dtick=1))
-        stretch(st.plotly_chart, fig_d)
+            dist = ft['first'].value_counts().reindex(range(11), fill_value=0)
+            fig_d = px.bar(x=dist.index, y=dist.values, labels={'x': '1구 핀 수', 'y': '프레임 수'}, title="1구 핀 수 분포")
+            fig_d.update_layout(xaxis=dict(dtick=1))
+            show_chart(fig_d)
 
-        leave = opp.assign(남은핀=10 - opp['first']).groupby('남은핀').agg(기회=('spare', 'size'), 처리=('spare', 'sum'))
-        leave['처리율(%)'] = (leave['처리'] / leave['기회'] * 100).round(1)
-        st.caption("🎳 1구 후 남은 핀 수별 스페어 처리")
-        stretch(st.dataframe, leave.reset_index(), hide_index=True)
+            leave = opp.assign(남은핀=10 - opp['first']).groupby('남은핀').agg(기회=('spare', 'size'), 처리=('spare', 'sum'))
+            leave['처리율(%)'] = (leave['처리'] / leave['기회'] * 100).round(1)
+            st.caption("🎳 1구 후 남은 핀 수별 스페어 처리")
+            stretch(st.dataframe, leave.reset_index(), hide_index=True)
 
-        if ball_sel == ALL_BALLS and ft_all_balls['ball'].nunique() > 1:
-            def _ball_row(x):
-                o = x[~x['strike']]
-                return pd.Series({'게임수': x['game'].nunique(),
-                                  '스트라이크율(%)': x['x_cnt'].sum() / (12 * x['game'].nunique()) * 100,
-                                  '스페어 처리율(%)': o['spare'].mean() * 100 if len(o) else np.nan,
-                                  '오픈율(%)': x['open'].mean() * 100,
-                                  '1구 평균': x['first'].mean()})
-            bt = ft_all_balls.groupby('ball')[ft_all_balls.columns.tolist()].apply(_ball_row).round(1)
-            bt['게임수'] = bt['게임수'].astype(int)
-            st.caption("🎳 볼별 비교 (분석 범위와 관계없이 전체 기간)")
-            stretch(st.dataframe, bt.sort_values('게임수', ascending=False).reset_index().rename(columns={'ball': '볼'}), hide_index=True)
+            if ball_sel == ALL_BALLS and ft_all_balls['ball'].nunique() > 1:
+                def _ball_row(x):
+                    o = x[~x['strike']]
+                    return pd.Series({'게임수': x['game'].nunique(),
+                                      '스트라이크율(%)': x['x_cnt'].sum() / (12 * x['game'].nunique()) * 100,
+                                      '스페어 처리율(%)': o['spare'].mean() * 100 if len(o) else np.nan,
+                                      '오픈율(%)': x['open'].mean() * 100,
+                                      '1구 평균': x['first'].mean()})
+                bt = ft_all_balls.groupby('ball')[ft_all_balls.columns.tolist()].apply(_ball_row).round(1)
+                bt['게임수'] = bt['게임수'].astype(int)
+                st.caption("🎳 볼별 비교 (분석 범위와 관계없이 전체 기간)")
+                stretch(st.dataframe, bt.sort_values('게임수', ascending=False).reset_index().rename(columns={'ball': '볼'}), hide_index=True)
 
-        g = ft.groupby('game').agg(날짜=('date', 'first'), 스트라이크=('strike', 'sum'), 스페어=('spare', 'sum'), 오픈=('open', 'sum'))
-        g['날짜'] = pd.to_datetime(g['날짜']).dt.strftime('%Y-%m-%d')
-        st.caption("📋 게임별 스트라이크 / 스페어 / 오픈 수 (최근 게임이 위)")
-        stretch(st.dataframe, g.iloc[::-1].reset_index(drop=True), hide_index=True)
+            g = ft.groupby('game').agg(날짜=('date', 'first'), 스트라이크=('strike', 'sum'), 스페어=('spare', 'sum'), 오픈=('open', 'sum'))
+            g['날짜'] = pd.to_datetime(g['날짜']).dt.strftime('%Y-%m-%d')
+            st.caption("📋 게임별 스트라이크 / 스페어 / 오픈 수 (최근 게임이 위)")
+            stretch(st.dataframe, g.iloc[::-1].reset_index(drop=True), hide_index=True)
 
-# 탭 4: 레슨 후기
-with tab4:
-    st.subheader("📝 레슨 후기 및 연습 일지")
+
+# ═════════════════════════ 페이지: 레슨 일지 ═════════════════════════
+elif page == "lesson":
     with st.form("lesson_form", clear_on_submit=True):
         col_l1, col_l2 = st.columns([1, 3])
         with col_l1:
@@ -863,7 +960,7 @@ with tab4:
             lesson_title = st.text_input("핵심 주제", placeholder="예: 푸시 타이밍 교정, 릴리스 시 손목 각도 유지")
         lesson_content = st.text_area("레슨 내용 및 후기 (자유롭게 여러 줄 입력)", height=130, placeholder="레슨에서 배운 내용이나 연습 시 느낀 점을 자유롭게 적어보세요.")
 
-        if st.form_submit_button("레슨 후기 등록"):
+        if st.form_submit_button("레슨 후기 등록", type="primary"):
             if lesson_content.strip() == "" and lesson_title.strip() == "":
                 st.warning("주제나 내용을 입력해 주세요.")
             else:
@@ -877,7 +974,7 @@ with tab4:
                     st.rerun()
 
     st.divider()
-    st.caption("💡 아래 표에서 내용을 더블클릭하여 직접 수정하거나 행을 삭제한 뒤 **'레슨 후기 변경사항 저장'**을 누르세요.")
+    st.caption("💡 아래 표에서 내용을 눌러 직접 수정하거나 행을 삭제한 뒤 **'레슨 후기 변경사항 저장'**을 누르세요.")
     edited_lesson_df = stretch(
         st.data_editor,
         lesson_df,
@@ -895,61 +992,62 @@ with tab4:
             flash("레슨 후기 변경사항이 저장되었습니다!")
             st.rerun()
 
-# 탭: 볼링공 정보
-with tab6:
-    st.subheader("🎳 볼링공 제원(Spec) 관리")
-    with st.form("ball_form", clear_on_submit=True):
-        b_col1, b_col2, b_col3 = st.columns(3)
-        with b_col1:
-            b_maker = st.text_input("제조사", placeholder="예: 스톰(Storm), 트랙(Track)")
-            b_cover = st.text_input("커버스톡", placeholder="예: R2S, QR-11, HK22")
-            b_rg = st.number_input("RG", value=None, min_value=0.0, max_value=5.0, step=0.001, format="%.3f", placeholder="예: 2.48")
-        with b_col2:
-            b_name = st.text_input("품명", placeholder="예: 넥스트 팩터, 파라곤 레드")
-            b_type = st.text_input("TYPE", placeholder="예: Hybrid, Pearl, Solid, Urethane")
-            b_diff = st.number_input("DIFF", value=None, min_value=0.0, max_value=1.0, step=0.001, format="%.3f", placeholder="예: 0.052")
-        with b_col3:
-            b_core = st.text_input("코어", placeholder="예: 비대칭(Asym) / 대칭(Sym)")
-            b_finish = st.text_input("마감 (Surface)", placeholder="예: 1500-grit Polished, 2000 Abralon")
-            b_asy = st.number_input("ASY (Mass Bias)", value=None, min_value=0.0, max_value=1.0, step=0.001, format="%.3f", placeholder="예: 0.017 (대칭은 비워 두기)")
 
-        b_memo = st.text_area("특징 및 메모 (레이아웃, 볼 모션, 사용 후기 등 여러 줄 입력 가능)", height=90, placeholder="예: 50 x 4.5 x 40 지공, 백엔드에서 날카롭게 꺾임")
+# ═════════════════════════ 페이지: 볼링공 ═════════════════════════
+elif page == "ball":
+    with st.expander("➕ 새 볼링공 등록"):
+        with st.form("ball_form", clear_on_submit=True):
+            b_col1, b_col2, b_col3 = st.columns(3)
+            with b_col1:
+                b_maker = st.text_input("제조사", placeholder="예: 스톰(Storm), 트랙(Track)")
+                b_cover = st.text_input("커버스톡", placeholder="예: R2S, QR-11, HK22")
+                b_rg = st.number_input("RG", value=None, min_value=0.0, max_value=5.0, step=0.001, format="%.3f", placeholder="예: 2.48")
+            with b_col2:
+                b_name = st.text_input("품명", placeholder="예: 넥스트 팩터, 파라곤 레드")
+                b_type = st.text_input("TYPE", placeholder="예: Hybrid, Pearl, Solid, Urethane")
+                b_diff = st.number_input("DIFF", value=None, min_value=0.0, max_value=1.0, step=0.001, format="%.3f", placeholder="예: 0.052")
+            with b_col3:
+                b_core = st.text_input("코어", placeholder="예: 비대칭(Asym) / 대칭(Sym)")
+                b_finish = st.text_input("마감 (Surface)", placeholder="예: 1500-grit Polished, 2000 Abralon")
+                b_asy = st.number_input("ASY (Mass Bias)", value=None, min_value=0.0, max_value=1.0, step=0.001, format="%.3f", placeholder="예: 0.017 (대칭은 비워 두기)")
 
-        if st.form_submit_button("볼링공 정보 등록"):
-            if b_name.strip() == "":
-                st.warning("볼링공 품명을 입력해 주세요.")
-            else:
-                new_df = add_row(ball_df, {
-                    '제조사': b_maker.strip(),
-                    '품명': b_name.strip(),
-                    '코어': b_core.strip(),
-                    '커버스톡': b_cover.strip(),
-                    'TYPE': b_type.strip(),
-                    '마감': b_finish.strip(),
-                    'RG': b_rg,
-                    'DIFF': b_diff,
-                    'ASY': b_asy,
-                    '메모': b_memo.strip()
-                })
-                if save_csv_to_github(new_df, BALL_FILE, ball_sha, "볼링공 정보 추가"):
-                    flash(f"'{b_name}' 볼링공 정보가 등록되었습니다!")
-                    st.rerun()
+            b_memo = st.text_area("특징 및 메모 (레이아웃, 볼 모션, 사용 후기 등 여러 줄 입력 가능)", height=90, placeholder="예: 50 x 4.5 x 40 지공, 백엔드에서 날카롭게 꺾임")
 
-    st.divider()
+            if st.form_submit_button("볼링공 정보 등록", type="primary"):
+                if b_name.strip() == "":
+                    st.warning("볼링공 품명을 입력해 주세요.")
+                else:
+                    new_df = add_row(ball_df, {
+                        '제조사': b_maker.strip(),
+                        '품명': b_name.strip(),
+                        '코어': b_core.strip(),
+                        '커버스톡': b_cover.strip(),
+                        'TYPE': b_type.strip(),
+                        '마감': b_finish.strip(),
+                        'RG': b_rg,
+                        'DIFF': b_diff,
+                        'ASY': b_asy,
+                        '메모': b_memo.strip()
+                    })
+                    if save_csv_to_github(new_df, BALL_FILE, ball_sha, "볼링공 정보 추가"):
+                        flash(f"'{b_name}' 볼링공 정보가 등록되었습니다!")
+                        st.rerun()
+
     st.subheader("📊 볼별 사용 통계")
-    used = df[df['Ball'] != ''] if not df.empty else df
+    used = base_df[base_df['Ball'] != ''] if not base_df.empty else base_df
     if not used.empty:
         ball_stats = summarize(used, 'Ball').sort_values('게임수', ascending=False).reset_index(drop=True)
         fig_b = px.bar(ball_stats, x='Ball', y='에버리지', text='에버리지',
                        hover_data=['게임수', '최고점수'], title="볼별 에버리지")
-        fig_b.update_layout(xaxis_title="볼", yaxis=dict(title="에버리지", range=[0, 310]))
-        stretch(st.plotly_chart, fig_b)
+        fig_b.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
+        show_chart(fig_b)
         stretch(st.dataframe, ball_stats, hide_index=True)
     else:
         st.caption("점수 기록 입력 시 '사용한 볼'을 선택하면 볼별 에버리지가 표시됩니다.")
 
     st.divider()
-    st.caption("💡 표의 셀을 클릭해 제원을 직접 수정하거나 왼쪽 체크박스로 행을 삭제한 뒤 **'볼링공 정보 변경사항 저장'**을 누르세요. (볼 이름을 바꾸면 기존 기록의 볼 이름과 달라질 수 있어요.)")
+    st.subheader("🎳 볼링공 제원(Spec)")
+    st.caption("💡 표의 셀을 눌러 제원을 직접 수정하거나 왼쪽 체크박스로 행을 삭제한 뒤 **'볼링공 정보 변경사항 저장'**을 누르세요. (볼 이름을 바꾸면 기존 기록의 볼 이름과 달라질 수 있어요.)")
     edited_ball_df = stretch(
         st.data_editor,
         ball_df,
