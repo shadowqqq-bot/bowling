@@ -77,7 +77,7 @@ APP_CSS = """<style>
 st.markdown(APP_CSS, unsafe_allow_html=True)
 
 # 메뉴를 옮겨도 필터 선택값이 유지되도록 (화면에 안 그려진 위젯 값은 원래 지워짐)
-for _k in ("f_mode", "f_period", "f_alley", "an_ball", "an_range", "target_avg"):
+for _k in ("f_mode", "f_period", "f_alley", "an_ball", "an_range"):
     if _k in st.session_state:
         st.session_state[_k] = st.session_state[_k]
 
@@ -543,9 +543,8 @@ def read_score_photos(files):
     return df_out, notes
 
 
-# (v3) 사이드바 없음 — '?embed=true' 주소에서는 사이드바 버튼이 안 보이므로
-#      새로고침·목표 에버리지는 '🔎 기간 · 볼링장 · 설정' 칸 안으로 옮김
-st.session_state.setdefault("target_avg", 0)
+# (v3) 사이드바 없음 — 새로고침 버튼은 '🔎 기간 · 볼링장' 칸 안에 있음
+# (v4) 목표 에버리지 삭제
 
 
 # ───────────────────────── 집계 기준 필터 ─────────────────────────
@@ -564,20 +563,10 @@ def period_label(dates, option):
 
 
 def settings_box():
-    """목표 에버리지 + GitHub 새로고침 (필터 칸 안, 기록이 없을 때는 단독으로 표시)."""
-    st.divider()
-    c1, c2 = st.columns([3, 2], vertical_alignment="bottom") if _HAS_VALIGN else st.columns([3, 2])
-    c1.number_input("🎯 목표 에버리지 (0이면 숨김)", min_value=0, max_value=300, step=5, key="target_avg")
-    if c2.button("🔄 GitHub 새로고침", key="refresh_btn"):
+    """GitHub 새로고침 버튼 (필터 칸 안, 기록이 없을 때는 단독으로 표시)."""
+    if st.button("🔄 GitHub 새로고침", key="refresh_btn"):
         st.cache_data.clear()
         st.rerun()
-
-
-try:
-    import inspect as _inspect
-    _HAS_VALIGN = "vertical_alignment" in _inspect.signature(st.columns).parameters
-except Exception:
-    _HAS_VALIGN = False
 
 
 def filter_bar():
@@ -598,7 +587,7 @@ def filter_bar():
     if st.session_state.get("f_alley", ALL_ALLEYS) not in [ALL_ALLEYS] + alleys:
         st.session_state.pop("f_alley", None)
 
-    with st.expander("🔎 기간 · 볼링장 · 설정"):
+    with st.expander("🔎 기간 · 볼링장", expanded=True):
         st.radio("집계 기준", MODES, horizontal=True, key="f_mode")
         sel_period = st.selectbox(
             "📅 기간", [ALL_PERIODS] + periods, key="f_period",
@@ -647,58 +636,56 @@ if page == "home":
                  f"{int(ac.sum())}/{len(ac)}게임 기록 기준" if len(ac) else "기록 없음"),
             ])
             st.divider()
+            _tg = getattr(st, "toggle", st.checkbox)   # 구버전은 체크박스
+            if _tg("📈 그래프 보기", value=False, key="show_graphs"):
 
-            fig_p = go.Figure()
-            fig_p.add_trace(go.Scatter(
-                x=stats_df['Period'], y=stats_df['에버리지'],
-                mode='lines+markers+text', name='기간 평균',
-                text=stats_df['에버리지'], textposition='top center',
-                line=dict(color='#1f77b4', width=3)
-            ))
-            fig_p.add_trace(go.Bar(
-                x=stats_df['Period'], y=stats_df['게임수'],
-                name='게임 수', yaxis='y2', opacity=0.2, marker_color='gray'
-            ))
-            target_avg = st.session_state.get("target_avg", 0) or 0
-            if target_avg > 0:
-                fig_p.add_hline(y=target_avg, line_dash="dash", line_color="green",
-                                annotation_text=f"목표 {target_avg}", annotation_position="top left")
-            fig_p.update_layout(
-                title=f"{period_option} 에버리지 추이" + ("" if alley_option == ALL_ALLEYS else f" · {alley_option}"),
-                xaxis=dict(title="", type='category'),
-                yaxis=dict(title="에버리지", range=[0, 310]),
-                yaxis2=dict(title="게임 수", overlaying='y', side='right', showgrid=False),
-                hovermode="x unified", legend=dict(orientation="h", y=-0.25)
-            )
-            show_chart(fig_p)
+                fig_p = go.Figure()
+                fig_p.add_trace(go.Scatter(
+                    x=stats_df['Period'], y=stats_df['에버리지'],
+                    mode='lines+markers+text', name='기간 평균',
+                    text=stats_df['에버리지'], textposition='top center',
+                    line=dict(color='#1f77b4', width=3)
+                ))
+                fig_p.add_trace(go.Bar(
+                    x=stats_df['Period'], y=stats_df['게임수'],
+                    name='게임 수', yaxis='y2', opacity=0.2, marker_color='gray'
+                ))
+                fig_p.update_layout(
+                    title=f"{period_option} 에버리지 추이" + ("" if alley_option == ALL_ALLEYS else f" · {alley_option}"),
+                    xaxis=dict(title="", type='category'),
+                    yaxis=dict(title="에버리지", range=[0, 310]),
+                    yaxis2=dict(title="게임 수", overlaying='y', side='right', showgrid=False),
+                    hovermode="x unified", legend=dict(orientation="h", y=-0.25)
+                )
+                show_chart(fig_p)
 
-            v_avg = df_view['Score'].mean()
-            fig_h = px.histogram(df_view, x='Score', labels={'Score': '점수'},
-                                 title="점수 분포" + ("" if sel_period == ALL_PERIODS else f" · {sel_period}"))
-            fig_h.update_traces(xbins=dict(start=0, end=310, size=10))
-            fig_h.add_vline(x=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
-            fig_h.update_layout(bargap=0.05, xaxis=dict(range=[0, 310]), yaxis_title="게임 수")
-            show_chart(fig_h)
+                v_avg = df_view['Score'].mean()
+                fig_h = px.histogram(df_view, x='Score', labels={'Score': '점수'},
+                                     title="점수 분포" + ("" if sel_period == ALL_PERIODS else f" · {sel_period}"))
+                fig_h.update_traces(xbins=dict(start=0, end=310, size=10))
+                fig_h.add_vline(x=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
+                fig_h.update_layout(bargap=0.05, xaxis=dict(range=[0, 310]), yaxis_title="게임 수")
+                show_chart(fig_h)
 
-            if alley_option == ALL_ALLEYS and df['Alley'].nunique() > 1:
-                alley_stats = summarize(df, 'Alley').sort_values('게임수', ascending=False).reset_index(drop=True)
-                fig_a = px.bar(alley_stats, x='Alley', y='에버리지', text='에버리지',
-                               hover_data=['게임수', '최고점수'], title="볼링장별 에버리지")
-                fig_a.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
-                show_chart(fig_a)
+                if alley_option == ALL_ALLEYS and df['Alley'].nunique() > 1:
+                    alley_stats = summarize(df, 'Alley').sort_values('게임수', ascending=False).reset_index(drop=True)
+                    fig_a = px.bar(alley_stats, x='Alley', y='에버리지', text='에버리지',
+                                   hover_data=['게임수', '최고점수'], title="볼링장별 에버리지")
+                    fig_a.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
+                    show_chart(fig_a)
 
-            go_df = df_view.assign(순서=df_view['GameNo'].clip(upper=8))
-            order = go_df.groupby('순서').agg(게임수=('Score', 'count'), 에버리지=('Score', 'mean'),
-                                             최고점수=('Score', 'max'), **{'200+비율(%)': ('Score', lambda x: (x >= 200).mean() * 100)})
-            order = order.round(1).reset_index()
-            order['게임'] = order['순서'].map(lambda k: "8게임 이후" if k >= 8 else f"{k}게임째")
-            fig_o = px.bar(order, x='게임', y='에버리지', text='에버리지', hover_data=['게임수', '최고점수'],
-                           title="같은 날 게임 순서별 에버리지")
-            fig_o.add_hline(y=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
-            fig_o.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
-            show_chart(fig_o)
-            stretch(st.dataframe, order[['게임', '게임수', '에버리지', '최고점수', '200+비율(%)']], hide_index=True)
-            st.caption("같은 날 입력한 순서대로 1게임째, 2게임째…로 셉니다. 게임 수가 적은 순서는 참고만 하세요.")
+                go_df = df_view.assign(순서=df_view['GameNo'].clip(upper=8))
+                order = go_df.groupby('순서').agg(게임수=('Score', 'count'), 에버리지=('Score', 'mean'),
+                                                 최고점수=('Score', 'max'), **{'200+비율(%)': ('Score', lambda x: (x >= 200).mean() * 100)})
+                order = order.round(1).reset_index()
+                order['게임'] = order['순서'].map(lambda k: "8게임 이후" if k >= 8 else f"{k}게임째")
+                fig_o = px.bar(order, x='게임', y='에버리지', text='에버리지', hover_data=['게임수', '최고점수'],
+                               title="같은 날 게임 순서별 에버리지")
+                fig_o.add_hline(y=v_avg, line_dash="dash", annotation_text=f"평균 {v_avg:.1f}")
+                fig_o.update_layout(xaxis_title="", yaxis=dict(title="에버리지", range=[0, 310]))
+                show_chart(fig_o)
+                stretch(st.dataframe, order[['게임', '게임수', '에버리지', '최고점수', '200+비율(%)']], hide_index=True)
+                st.caption("같은 날 입력한 순서대로 1게임째, 2게임째…로 셉니다. 게임 수가 적은 순서는 참고만 하세요.")
 
 
 # ═════════════════════════ 페이지: 입력 ═════════════════════════
