@@ -1,0 +1,45 @@
+# 볼링 앱(Streamlit Cloud)이 잠들지 않게 4시간마다 접속해서,
+# 잠들어 있으면 "Yes, get this app back up!" 버튼을 대신 눌러 준다.
+# (무료 Streamlit Cloud는 12시간 동안 접속이 없으면 잠듦. 커밋으로는 안 깨어남)
+name: Keep Streamlit app awake
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"   # 4시간마다 (UTC 기준, GitHub 사정에 따라 조금 늦을 수 있음)
+  workflow_dispatch:          # Actions 탭에서 수동 실행 가능
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Visit app and wake it up if sleeping
+        env:
+          APP_URL: https://bowling-app-ijctetnymztlk8tegsv7bt.streamlit.app/
+        run: |
+          cat > wake.py <<'PY'
+          import os, re
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ["APP_URL"]
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+              page.wait_for_timeout(8_000)
+              btn = page.get_by_role("button", name=re.compile("get this app back up", re.I))
+              if btn.count() > 0:
+                  print("앱이 잠들어 있음 → 깨우기 버튼 클릭")
+                  btn.first.click()
+                  page.wait_for_timeout(60_000)   # 앱이 다시 켜질 시간
+                  print("깨우기 완료")
+              else:
+                  print("앱이 깨어 있음 (할 일 없음)")
+              browser.close()
+          PY
+          python wake.py
