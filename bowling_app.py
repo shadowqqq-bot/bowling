@@ -12,6 +12,7 @@ from io import StringIO
 
 st.set_page_config(page_title="볼링 에버리지 트래커", page_icon="🎳", layout="wide",
                    initial_sidebar_state="collapsed")
+# v3: 휴대폰은 앱주소/?embed=true 로 열면 Streamlit Cloud의 "Manage app" 버튼이 사라짐
 
 DATA_FILE = "bowling_records.csv"
 LESSON_FILE = "bowling_lessons.csv"
@@ -76,7 +77,7 @@ APP_CSS = """<style>
 st.markdown(APP_CSS, unsafe_allow_html=True)
 
 # 메뉴를 옮겨도 필터 선택값이 유지되도록 (화면에 안 그려진 위젯 값은 원래 지워짐)
-for _k in ("f_mode", "f_period", "f_alley", "an_ball", "an_range"):
+for _k in ("f_mode", "f_period", "f_alley", "an_ball", "an_range", "target_avg"):
     if _k in st.session_state:
         st.session_state[_k] = st.session_state[_k]
 
@@ -542,13 +543,9 @@ def read_score_photos(files):
     return df_out, notes
 
 
-# ───────────────────────── 사이드바 (설정만) ─────────────────────────
-with st.sidebar:
-    st.header("⚙️ 설정")
-    if st.button("🔄 GitHub 새로고침"):
-        st.cache_data.clear()
-        st.rerun()
-    target_avg = st.number_input("🎯 목표 에버리지 (0이면 숨김)", min_value=0, max_value=300, value=0, step=5)
+# (v3) 사이드바 없음 — '?embed=true' 주소에서는 사이드바 버튼이 안 보이므로
+#      새로고침·목표 에버리지는 '🔎 기간 · 볼링장 · 설정' 칸 안으로 옮김
+st.session_state.setdefault("target_avg", 0)
 
 
 # ───────────────────────── 집계 기준 필터 ─────────────────────────
@@ -564,6 +561,23 @@ def period_label(dates, option):
     if option == "월별":
         return dates.dt.strftime('%Y년 %m월')
     return dates.dt.strftime('%Y년')
+
+
+def settings_box():
+    """목표 에버리지 + GitHub 새로고침 (필터 칸 안, 기록이 없을 때는 단독으로 표시)."""
+    st.divider()
+    c1, c2 = st.columns([3, 2], vertical_alignment="bottom") if _HAS_VALIGN else st.columns([3, 2])
+    c1.number_input("🎯 목표 에버리지 (0이면 숨김)", min_value=0, max_value=300, step=5, key="target_avg")
+    if c2.button("🔄 GitHub 새로고침", key="refresh_btn"):
+        st.cache_data.clear()
+        st.rerun()
+
+
+try:
+    import inspect as _inspect
+    _HAS_VALIGN = "vertical_alignment" in _inspect.signature(st.columns).parameters
+except Exception:
+    _HAS_VALIGN = False
 
 
 def filter_bar():
@@ -584,7 +598,7 @@ def filter_bar():
     if st.session_state.get("f_alley", ALL_ALLEYS) not in [ALL_ALLEYS] + alleys:
         st.session_state.pop("f_alley", None)
 
-    with st.expander("🔎 기간 · 볼링장 선택"):
+    with st.expander("🔎 기간 · 볼링장 · 설정"):
         st.radio("집계 기준", MODES, horizontal=True, key="f_mode")
         sel_period = st.selectbox(
             "📅 기간", [ALL_PERIODS] + periods, key="f_period",
@@ -592,6 +606,7 @@ def filter_bar():
         alley_option = st.selectbox(
             "🏢 볼링장", [ALL_ALLEYS] + alleys, key="f_alley",
             format_func=lambda a: a if a == ALL_ALLEYS else f"{a} ({(df['Alley'] == a).sum()}게임)")
+        settings_box()
     st.caption(f"📌 {mode} · {sel_period} · {alley_option}")
 
     df_alley = df if alley_option == ALL_ALLEYS else df[df['Alley'] == alley_option]
@@ -607,6 +622,8 @@ NO_DATA_MSG = "아직 등록된 볼링 점수 기록이 없습니다. 아래 **�
 if page == "home":
     if base_df.empty:
         st.info(NO_DATA_MSG)
+        with st.expander("⚙️ 설정"):
+            settings_box()
     else:
         df, df_alley, df_view, stats_df, period_option, sel_period, alley_option = filter_bar()
         if df_view.empty:
@@ -642,6 +659,7 @@ if page == "home":
                 x=stats_df['Period'], y=stats_df['게임수'],
                 name='게임 수', yaxis='y2', opacity=0.2, marker_color='gray'
             ))
+            target_avg = st.session_state.get("target_avg", 0) or 0
             if target_avg > 0:
                 fig_p.add_hline(y=target_avg, line_dash="dash", line_color="green",
                                 annotation_text=f"목표 {target_avg}", annotation_position="top left")
