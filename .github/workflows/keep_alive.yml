@@ -1,6 +1,6 @@
 on:
   schedule:
-    - cron: "17 */8 * * *"   # 8시간마다 (UTC 기준 00:17, 08:17, 16:17)
+    - cron: "17 */2 * * *"   # 2시간마다 (GitHub가 실행을 자주 늦추거나 건너뛰어서 촘촘하게)
   workflow_dispatch:          # Actions 탭에서 'Run workflow' 버튼으로 바로 실행 가능
 
 env:
