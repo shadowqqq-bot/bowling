@@ -455,6 +455,20 @@ def gemini_read_sheet(img_bytes, mime, api_key, models):
     raise RuntimeError("모든 모델에서 실패했어요.\n" + "\n".join(tried))
 
 
+class _Photo:
+    """업로드된 사진을 세션에 보관하기 위한 간단한 객체 (UploadedFile 과 같은 name/type/getvalue 제공)."""
+    def __init__(self, name, type_, data):
+        self.name, self.type, self._data = name, type_, data
+
+    def getvalue(self):
+        return self._data
+
+
+def _md5(data):
+    import hashlib
+    return hashlib.md5(data).hexdigest()
+
+
 def read_score_photos(files):
     """업로드된 사진들을 동시에 읽어 확인용 표(DataFrame)와 안내 메시지를 만든다."""
     import hashlib
@@ -698,14 +712,27 @@ elif page == "input":
         st.error("Secrets의 `GEMINI_API_KEY` 값이 올바른 키가 아니에요. Google AI Studio에서 발급받은 "
                  "영문·숫자 키(보통 AIza… 로 시작)를 따옴표 안에 그대로 붙여 넣어 주세요.")
     else:
+        # (v5) 아이폰은 사진을 고르는 동안 서버 연결이 잠깐 끊겨, 업로드 칸이 곧바로 비워지는 일이 있음.
+        #      → 사진이 도착하는 즉시 따로 보관하고 그 자리에서 바로 인식한다. (업로드 칸이 비워져도 결과 유지)
         up_key = f"ocr_up_{st.session_state.get('ocr_up_n', 0)}"
         photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
                                   accept_multiple_files=True, key=up_key)
-        st.caption(f"'{' / '.join(MY_NAMES)}' 이름 줄만 읽어요 (혼자 친 게임은 이름이 달라도 인식). 날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
-        if st.button("🔍 점수 읽기", disabled=not photos, type="primary"):
-            with st.spinner(f"Gemini가 사진 {len(photos)}장을 읽는 중..."):
-                st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(photos)
+        st.caption(f"사진을 올리면 바로 읽어요. '{' / '.join(MY_NAMES)}' 이름 줄만 읽고 (혼자 친 게임은 이름이 달라도 인식), "
+                   "날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
+        kept = st.session_state.setdefault("ocr_files", {})   # md5 → _Photo (받은 사진 보관함)
+        added = False
+        for f in photos or []:
+            data = f.getvalue()
+            h = _md5(data)
+            if data and h not in kept:
+                kept[h] = _Photo(f.name, f.type, data)
+                added = True
+        if added:
+            with st.spinner(f"Gemini가 사진 {len(kept)}장을 읽는 중..."):
+                st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(list(kept.values()))
             st.session_state["ocr_ver"] = st.session_state.get("ocr_ver", 0) + 1
+        if kept:
+            st.caption("📷 받은 사진: " + ", ".join(p.name for p in kept.values()))
 
         ocr_df = st.session_state.get("ocr_df")
         if ocr_df is not None:
@@ -743,13 +770,13 @@ elif page == "input":
                         merged = new_rows if base_df.empty else pd.concat([base_df, new_rows], ignore_index=True)
                         merged = merged.sort_values(by='Date', kind='stable').reset_index(drop=True)
                         if save_csv_to_github(merged, DATA_FILE, file_sha, "점수표 사진으로 볼링 점수 추가"):
-                            for k in ("ocr_df", "ocr_notes"):
+                            for k in ("ocr_df", "ocr_notes", "ocr_files"):
                                 st.session_state.pop(k, None)
                             st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
                             flash(f"사진에서 {len(new_rows)}게임 저장 완료!")
                             st.rerun()
                 if c_cancel.button("취소"):
-                    for k in ("ocr_df", "ocr_notes"):
+                    for k in ("ocr_df", "ocr_notes", "ocr_files"):
                         st.session_state.pop(k, None)
                     st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1
                     st.rerun()
