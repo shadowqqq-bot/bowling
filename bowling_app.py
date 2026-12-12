@@ -1,3 +1,5 @@
+import base64
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -9,6 +11,11 @@ import plotly.graph_objects as go
 from datetime import datetime
 from github import Github, GithubException
 from io import StringIO
+import streamlit.components.v1 as components
+
+# 사진 선택 버튼 (photo_picker/index.html). 저장소에 폴더가 없으면 예전 업로드 칸으로 대체
+_PICKER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "photo_picker")
+photo_picker = components.declare_component("photo_picker", path=_PICKER_DIR) if os.path.isdir(_PICKER_DIR) else None
 
 st.set_page_config(page_title="볼링 에버리지 트래커", page_icon="🎳", layout="wide",
                    initial_sidebar_state="collapsed")
@@ -86,8 +93,12 @@ try:
 except TypeError:
     _nav_box = st.container()                   # 구버전: 화면 위쪽 가로 메뉴로 표시
 with _nav_box:
+    _qp = st.query_params.get("p", "home")
     page = st.radio("메뉴", PAGES, format_func=PAGE_LABELS.get, horizontal=True,
+                    index=PAGES.index(_qp) if _qp in PAGES else 0,
                     key="nav", label_visibility="collapsed")
+if st.query_params.get("p") != page:      # 보던 메뉴를 주소에 기억 (새로고침해도 그 메뉴로 열림)
+    st.query_params["p"] = page
 
 st.markdown(f"<div class='apptitle'>🎳 김형용 · {PAGE_TITLES[page]}</div>", unsafe_allow_html=True)
 
@@ -457,11 +468,19 @@ def gemini_read_sheet(img_bytes, mime, api_key, models):
 
 class _Photo:
     """업로드된 사진을 세션에 보관하기 위한 간단한 객체 (UploadedFile 과 같은 name/type/getvalue 제공)."""
-    def __init__(self, name, type_, data):
-        self.name, self.type, self._data = name, type_, data
+    def __init__(self, name, type_, data, taken=None):
+        self.name, self.type, self._data, self.taken = name, type_, data, taken
 
     def getvalue(self):
         return self._data
+
+
+def _exif_text_to_dt(txt):
+    """'YYYY:MM:DD HH:MM:SS' → datetime. 없거나 이상하면 None."""
+    try:
+        return datetime.strptime(str(txt)[:19], "%Y:%m:%d %H:%M:%S") if txt else None
+    except Exception:
+        return None
 
 
 def _md5(data):
@@ -512,7 +531,7 @@ def read_score_photos(files):
             notes.append(f"❌ {f.name}: 인식 실패\n\n```\n{str(errors.get(h, '알 수 없는 오류'))[:1500]}\n```")
             continue
         players = cache[h]
-        when = photo_date(data)
+        when = getattr(f, "taken", None) or photo_date(data)   # 사진 선택 버튼이 읽어 온 촬영일 우선
         day = (when or datetime.today()).date()
         mine = [p for p in players if is_my_name(p.get("name", ""))]
         solo = False
@@ -712,25 +731,46 @@ elif page == "input":
         st.error("Secrets의 `GEMINI_API_KEY` 값이 올바른 키가 아니에요. Google AI Studio에서 발급받은 "
                  "영문·숫자 키(보통 AIza… 로 시작)를 따옴표 안에 그대로 붙여 넣어 주세요.")
     else:
-        # (v5) 아이폰은 사진을 고르는 동안 서버 연결이 잠깐 끊겨, 업로드 칸이 곧바로 비워지는 일이 있음.
-        #      → 사진이 도착하는 즉시 따로 보관하고 그 자리에서 바로 인식한다. (업로드 칸이 비워져도 결과 유지)
-        up_key = f"ocr_up_{st.session_state.get('ocr_up_n', 0)}"
-        photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
-                                  accept_multiple_files=True, key=up_key)
-        st.caption(f"사진을 올리면 바로 읽어요. '{' / '.join(MY_NAMES)}' 이름 줄만 읽고 (혼자 친 게임은 이름이 달라도 인식), "
-                   "날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
+        # (v6) 아이폰에서 사진을 고르는 동안 서버 연결이 끊기면, 다시 연결될 때 새 세션이 시작되면서
+        #      st.file_uploader 가 서버에 맡긴 사진을 잃어버린다 (첫 번째 업로드가 사라지는 원인).
+        #      → 휴대폰 안에서 사진을 줄여 '위젯 값'으로 보내는 전용 버튼(photo_picker)을 쓴다.
+        #        위젯 값은 다시 연결되면 새 세션에도 그대로 다시 전달되므로 사라지지 않는다.
+        n_up = st.session_state.get('ocr_up_n', 0)
         kept = st.session_state.setdefault("ocr_files", {})   # md5 → _Photo (받은 사진 보관함)
-        added = False
+        incoming = []                                          # [(이름, 형식, bytes, 촬영일 or None)]
+        if photo_picker is not None:
+            picked = photo_picker(key=f"ocr_pick_{n_up}", default=None, ack=st.session_state.get("ocr_ack"))
+            new_batch = bool(picked) and picked.get("sent") != st.session_state.get("ocr_ack")
+            for it in (((picked or {}).get("photos") or []) if new_batch else []):
+                try:
+                    incoming.append((it.get("name") or "photo.jpg", "image/jpeg",
+                                     base64.b64decode(it.get("data") or ""), _exif_text_to_dt(it.get("date"))))
+                except Exception:
+                    pass
+            with st.expander("PC에서 파일로 올리기 (위 버튼이 안 될 때)"):
+                photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+                                          accept_multiple_files=True, key=f"ocr_up_{n_up}")
+        else:   # photo_picker 폴더가 없으면 예전 업로드 칸만 사용
+            photos = st.file_uploader("점수표 사진 (여러 장 가능)", type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+                                      accept_multiple_files=True, key=f"ocr_up_{n_up}")
         for f in photos or []:
-            data = f.getvalue()
+            incoming.append((f.name, f.type, f.getvalue(), None))
+        st.caption(f"사진을 고르면 바로 읽어요. '{' / '.join(MY_NAMES)}' 이름 줄만 읽고 (혼자 친 게임은 이름이 달라도 인식), "
+                   "날짜는 사진 촬영일(없으면 오늘)로 채워져요.")
+
+        added = False
+        for name, typ, data, taken in incoming:
             h = _md5(data)
             if data and h not in kept:
-                kept[h] = _Photo(f.name, f.type, data)
+                kept[h] = _Photo(name, typ, data, taken)
                 added = True
         if added:
             with st.spinner(f"Gemini가 사진 {len(kept)}장을 읽는 중..."):
                 st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(list(kept.values()))
             st.session_state["ocr_ver"] = st.session_state.get("ocr_ver", 0) + 1
+        if photo_picker is not None and new_batch:
+            st.session_state["ocr_ack"] = picked.get("sent")   # 버튼에 '받았음'을 알려 다시 보내기를 멈춤
+            st.rerun()
         if kept:
             st.caption("📷 받은 사진: " + ", ".join(p.name for p in kept.values()))
 

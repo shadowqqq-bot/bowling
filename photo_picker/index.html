@@ -1,0 +1,121 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<!-- 볼링 앱용 사진 선택 버튼 (Streamlit 커스텀 컴포넌트, 빌드 도구 없이 순수 HTML/JS)
+     사진을 휴대폰 안에서 1600px JPEG로 줄이고 촬영일(EXIF)을 읽어, Streamlit 위젯 값으로 보낸다.
+     위젯 값은 연결이 끊겼다 다시 붙어도 새 세션에 다시 전달되므로, 아이폰에서 사진이 사라지지 않는다. -->
+<style>
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:transparent;}
+  .btn{display:block;box-sizing:border-box;width:100%;padding:16px 10px;border:2px dashed #ff4b4b;border-radius:12px;
+       background:rgba(255,75,75,.07);color:#ff4b4b;font-size:16px;font-weight:700;text-align:center;cursor:pointer;}
+  .btn.busy{opacity:.55;pointer-events:none;}
+  #msg{font-size:13px;color:#888;margin-top:6px;min-height:18px;}
+  input{display:none;}
+</style></head>
+<body>
+<label class="btn" id="btn" for="f">📷 점수표 사진 고르기 / 찍기</label>
+<input id="f" type="file" accept="image/*" multiple>
+<div id="msg"></div>
+<script>
+function post(type, extra){ window.parent.postMessage(Object.assign({isStreamlitMessage:true, type:type}, extra||{}), "*"); }
+function fitHeight(){ post("streamlit:setFrameHeight", {height: document.body.scrollHeight + 4}); }
+// ── 받았다는 확인(ack)이 올 때까지 다시 보내기 ──
+// 아이폰은 사진을 고르는 동안 연결이 끊기고 새 세션으로 다시 붙을 수 있어서, 한 번 보낸 값이 사라질 수 있다.
+// 그래서 보낸 사진을 들고 있다가, 앱이 ack 로 같은 번호를 돌려줄 때까지 4초마다 다시 보낸다.
+var pending = null, tries = 0;
+try { pending = JSON.parse(sessionStorage.getItem("bowling_pending") || "null"); } catch(err) {}
+function savePending(){ try { pending ? sessionStorage.setItem("bowling_pending", JSON.stringify(pending))
+                                      : sessionStorage.removeItem("bowling_pending"); } catch(err) {} }
+function sendPending(){
+  if (!pending) return;
+  pending.sent = Date.now() + Math.random();            // 다시 보낼 때마다 값이 바뀌어야 앱이 새로 받음
+  savePending();
+  post("streamlit:setComponentValue", {value: pending, dataType: "json"});
+}
+setInterval(function(){
+  if (pending && tries < 60){ tries++; sendPending(); }   // 최대 약 4분
+}, 4000);
+window.addEventListener("message", function(e){
+  if (!(e.data && e.data.type === "streamlit:render")) return;
+  var ack = (e.data.args || {}).ack;
+  if (pending && ack !== undefined && ack !== null && ack === pending.sent){
+    pending = null; tries = 0; savePending();
+    document.getElementById("msg").textContent = "✅ 사진을 받았어요.";
+  }
+  fitHeight();
+});
+post("streamlit:componentReady", {apiVersion: 1});
+fitHeight();
+
+// ── JPEG 안의 촬영일(EXIF DateTimeOriginal) 읽기. 실패하면 null ──
+function exifDate(buf){
+  try{
+    var v = new DataView(buf);
+    if (v.getUint16(0) !== 0xFFD8) return null;
+    var off = 2;
+    while (off + 4 < v.byteLength){
+      var marker = v.getUint16(off), size = v.getUint16(off + 2);
+      if (marker === 0xFFE1 && v.getUint32(off + 4) === 0x45786966) return tiffDate(v, off + 10);
+      if ((marker & 0xFF00) !== 0xFF00) break;
+      off += 2 + size;
+    }
+  }catch(err){}
+  return null;
+}
+function tiffDate(v, t){
+  var le = v.getUint16(t) === 0x4949;
+  function g16(o){ return v.getUint16(o, le); }
+  function g32(o){ return v.getUint32(o, le); }
+  function str(o, n){ var s = ""; for (var i = 0; i < n; i++) s += String.fromCharCode(v.getUint8(o + i)); return s; }
+  function find(ifd, tag){ var n = g16(ifd); for (var i = 0; i < n; i++){ var e = ifd + 2 + i * 12; if (g16(e) === tag) return e; } return null; }
+  var ifd0 = t + g32(t + 4), dt = null, ex = find(ifd0, 0x8769);
+  if (ex){ var e = find(t + g32(ex + 8), 0x9003); if (e) dt = str(t + g32(e + 8), 19); }
+  if (!dt){ var e2 = find(ifd0, 0x0132); if (e2) dt = str(t + g32(e2 + 8), 19); }
+  return dt;   // "YYYY:MM:DD HH:MM:SS"
+}
+
+// ── 사진을 긴 변 1600px JPEG로 줄이기 (점수판 글자는 이 정도면 충분히 읽힘) ──
+function shrink(file){
+  return new Promise(function(resolve, reject){
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function(){
+      var s = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      var c = document.createElement("canvas");
+      c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.85).split(",")[1]);
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error("이미지를 열 수 없음")); };
+    img.src = url;
+  });
+}
+
+var inp = document.getElementById("f"), btn = document.getElementById("btn"), msg = document.getElementById("msg");
+inp.addEventListener("change", async function(){
+  var files = Array.prototype.slice.call(inp.files || []);
+  if (!files.length) return;
+  btn.classList.add("busy");
+  var out = [], fails = [];
+  for (var i = 0; i < files.length; i++){
+    msg.textContent = "사진 준비 중… (" + (i + 1) + "/" + files.length + ")";
+    try{
+      var buf = await files[i].arrayBuffer();
+      out.push({name: files[i].name, date: exifDate(buf), data: await shrink(files[i])});
+    }catch(err){ fails.push(files[i].name); }
+  }
+  inp.value = "";
+  btn.classList.remove("busy");
+  if (out.length){
+    // 같은 사진을 다시 골라도 값이 바뀌도록 시각을 함께 보냄
+    // 아직 확인 못 받은 사진이 있으면 합쳐서 함께 보냄
+    pending = {sent: 0, photos: (pending ? pending.photos : []).concat(out)};
+    tries = 0; sendPending();
+    msg.textContent = "📤 사진 " + out.length + "장을 보냈어요. 잠시 후 아래에 결과가 나와요." +
+                      (fails.length ? " (못 연 사진: " + fails.join(", ") + ")" : "");
+  } else {
+    msg.textContent = "❌ 사진을 열지 못했어요: " + fails.join(", ");
+  }
+  fitHeight();
+});
+</script>
+</body></html>
