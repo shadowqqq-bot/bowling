@@ -301,7 +301,7 @@ LAST_BALL_IDX = BALL_CHOICES.index(_last_ball) if _last_ball in BALL_CHOICES els
 
 # ───────────────────────── 점수표 사진 인식 (Gemini) ─────────────────────────
 MY_NAMES = ["김형용", "형용"]          # 점수표에서 내 줄로 인식할 이름
-GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"]  # 앞에서부터 시도
+GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]  # 앞에서부터 시도 (flash 사용량 초과 시 lite로)
 GEMINI_PROMPT = """This is a photo of a bowling scoring monitor or a printed bowling score sheet.
 Read every player row and return JSON.
 For each player:
@@ -452,7 +452,11 @@ def gemini_read_sheet(img_bytes, mime, api_key, models):
                 if any(k in low for k in ("api key not valid", "api_key_invalid", "permission_denied", "403")):
                     raise RuntimeError("API 키가 거부됐어요. Secrets의 GEMINI_API_KEY를 확인해 주세요.\n" + tried[-1])
                 break                 # 모델 없음·사용량 초과·서버 혼잡·시간 초과 등 → 다음 모델로
-    raise RuntimeError("모든 모델에서 실패했어요.\n" + "\n".join(tried))
+    hint = ""
+    if any("429" in t or "resource_exhausted" in t.lower() for t in tried):
+        hint = ("오늘 Gemini 무료 사용량을 다 쓴 것 같아요. 무료 사용량은 매일 오후 5시(한국시간)쯤 초기화돼요. "
+                "급하면 '직접 입력'으로 점수를 넣어 주세요.\n\n")
+    raise RuntimeError(hint + "모든 모델에서 실패했어요.\n" + "\n".join(tried))
 
 
 class _Photo:
