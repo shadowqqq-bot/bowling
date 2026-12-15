@@ -729,8 +729,14 @@ elif page == "input":
                 kept[h] = _Photo(f.name, f.type, data)
         if kept:
             st.caption("📷 받은 사진: " + ", ".join(p.name for p in kept.values()))
-        # (v7) 자동 인식 대신 '점수 읽기' 버튼으로 읽기
-        if st.button("🔍 점수 읽기", disabled=not kept, type="primary"):
+        # (v7) 자동 인식 대신 '점수 읽기' 버튼으로 읽기 / (v9) 받은 사진·결과 지우기 버튼
+        c_read, c_clear = st.columns(2)
+        if c_clear.button("🗑️ 사진 지우기", disabled=not kept, key="ocr_clear"):
+            for k in ("ocr_df", "ocr_notes", "ocr_files"):
+                st.session_state.pop(k, None)
+            st.session_state["ocr_up_n"] = st.session_state.get("ocr_up_n", 0) + 1   # 업로드 칸도 비움
+            st.rerun()
+        if c_read.button("🔍 점수 읽기", disabled=not kept, type="primary"):
             with st.spinner(f"Gemini가 사진 {len(kept)}장을 읽는 중..."):
                 st.session_state["ocr_df"], st.session_state["ocr_notes"] = read_score_photos(list(kept.values()))
             st.session_state["ocr_ver"] = st.session_state.get("ocr_ver", 0) + 1
